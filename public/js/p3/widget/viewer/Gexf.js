@@ -2010,8 +2010,19 @@ var loadGexfDependencies = function(callback) {
             } else if (type === 'translocation_bridges') {
                 addEdgesByAttr('bridge_junction', 'true', true);
                 addEdgesByAttr('translocation_bridge', 'true', false);
+                addEdgesByAttr('block', 'Replicon Bridge', false);
+                addEdgesByAttr('block_name', 'Replicon Bridge', false);
+                addEdgesByAttr('block_id', 'Replicon Bridge', false);
+                var blockNodeAttrId = GexfJS._node_attr_value && (GexfJS._node_attr_value['block_name'] || GexfJS._node_attr_value['block_id'] || GexfJS._node_attr_value['block']);
                 GexfJS.graph.nodeList.forEach(function(node) {
-                    if (checkNodeBool(node, 'translocation_bridge')) {
+                    var isBridgeNode = checkNodeBool(node, 'translocation_bridge');
+                    if (!isBridgeNode && typeof blockNodeAttrId !== 'undefined' && node.attributes && node.attributes[blockNodeAttrId] != null) {
+                        var blkTokens = String(node.attributes[blockNodeAttrId]).split(',').map(function(s) { return s.trim(); });
+                        if (blkTokens.indexOf('Replicon Bridge') !== -1) {
+                            isBridgeNode = true;
+                        }
+                    }
+                    if (isBridgeNode) {
                         explicitNodes[node.id] = true;
                     }
                 });
@@ -3054,17 +3065,104 @@ var loadGexfDependencies = function(callback) {
                             if (e && e.sequences) Object.keys(e.sequences).forEach(function(s) { eventContigsSet[s] = true; });
                         });
                     }
+                } else if (type === 'translocation_bridges') {
+                    eventRoleTitle = 'Translocation / Replicon Bridge Carriers';
+                    refRoleTitle = 'Unbridged / Single-Block Reference';
+                    var transBoolAttrId = GexfJS._node_attr_value ? GexfJS._node_attr_value['translocation_bridge'] : undefined;
+                    var hasExplicitTransPath = focalIds.some(function(nid) {
+                        var n = nodeById[nid];
+                        return Boolean(n && n.attributes && typeof transBoolAttrId !== 'undefined' && String(n.attributes[transBoolAttrId]).toLowerCase() === 'true');
+                    });
+
+                    if (hasExplicitTransPath) {
+                        focalIds.forEach(function(nid) {
+                            var n = nodeById[nid];
+                            if (n && n.genomes) Object.keys(n.genomes).forEach(function(g) { eventGenomesSet[g] = true; });
+                            if (n && n.sequences) Object.keys(n.sequences).forEach(function(s) { eventContigsSet[s] = true; });
+                        });
+                        activeEdgeIds.forEach(function(eid) {
+                            var e = GexfJS.graph.edgeLookup[eid];
+                            if (e && e.genomes) Object.keys(e.genomes).forEach(function(g) { eventGenomesSet[g] = true; });
+                            if (e && e.sequences) Object.keys(e.sequences).forEach(function(s) { eventContigsSet[s] = true; });
+                        });
+                    } else {
+                        // Cross-Replicon Hub / Shared Block Bridge (block == 'Replicon Bridge'):
+                        // Identify genomes that actually span >= 2 distinct Major Blocks (Block_*) or >= 2 contigs across this hub,
+                        // separating true cross-block carrier genomes from single-block reference genomes that pass straight through.
+                        var nodeBlkAttrId = GexfJS._node_attr_value && (GexfJS._node_attr_value['block_name'] || GexfJS._node_attr_value['block_id'] || GexfJS._node_attr_value['block']);
+                        var locusContigsByGen = {};
+                        var locusMajorBlocksByGen = {};
+                        focalIds.concat(anchorIds).forEach(function(nid) {
+                            var n = nodeById[nid];
+                            if (!n) return;
+                            var majorBlks = [];
+                            if (typeof nodeBlkAttrId !== 'undefined' && n.attributes && n.attributes[nodeBlkAttrId] != null) {
+                                String(n.attributes[nodeBlkAttrId]).split(',').forEach(function(b) {
+                                    var bt = b.trim();
+                                    if (bt.indexOf('Block_') === 0) majorBlks.push(bt);
+                                });
+                            }
+                            if (n.sequences) {
+                                Object.keys(n.sequences).forEach(function(s) {
+                                    var g = contigToGenome[s];
+                                    if (g) {
+                                        if (!locusContigsByGen[g]) locusContigsByGen[g] = {};
+                                        locusContigsByGen[g][s] = true;
+                                        if (!locusMajorBlocksByGen[g]) locusMajorBlocksByGen[g] = {};
+                                        majorBlks.forEach(function(mb) { locusMajorBlocksByGen[g][mb] = true; });
+                                    }
+                                });
+                            }
+                            if (n.genomes && majorBlks.length > 0) {
+                                Object.keys(n.genomes).forEach(function(g) {
+                                    if (!locusMajorBlocksByGen[g]) locusMajorBlocksByGen[g] = {};
+                                    majorBlks.forEach(function(mb) { locusMajorBlocksByGen[g][mb] = true; });
+                                });
+                            }
+                        });
+                        var crossBlockG = {};
+                        var singleBlockG = {};
+                        Object.keys(locusContigsByGen).forEach(function(g) {
+                            var mbCount = locusMajorBlocksByGen[g] ? Object.keys(locusMajorBlocksByGen[g]).length : 0;
+                            var fCount = genomeFocalContigs[g] ? Object.keys(genomeFocalContigs[g]).length : 0;
+                            if (mbCount >= 2 || fCount >= 2) {
+                                crossBlockG[g] = true;
+                            } else {
+                                singleBlockG[g] = true;
+                            }
+                        });
+                        if (Object.keys(crossBlockG).length > 0 && Object.keys(singleBlockG).length > 0) {
+                            Object.keys(crossBlockG).forEach(function(g) {
+                                eventGenomesSet[g] = true;
+                                Object.keys(locusContigsByGen[g] || {}).forEach(function(s) { eventContigsSet[s] = true; });
+                            });
+                            Object.keys(singleBlockG).forEach(function(g) {
+                                refGenomesSet[g] = true;
+                                Object.keys(locusContigsByGen[g] || {}).forEach(function(s) {
+                                    if (!eventContigsSet[s]) refContigsSet[s] = true;
+                                });
+                            });
+                        } else {
+                            focalIds.forEach(function(nid) {
+                                var n = nodeById[nid];
+                                if (n && n.genomes) Object.keys(n.genomes).forEach(function(g) { eventGenomesSet[g] = true; });
+                                if (n && n.sequences) Object.keys(n.sequences).forEach(function(s) { eventContigsSet[s] = true; });
+                            });
+                            activeEdgeIds.forEach(function(eid) {
+                                var e = GexfJS.graph.edgeLookup[eid];
+                                if (e && e.genomes) Object.keys(e.genomes).forEach(function(g) { eventGenomesSet[g] = true; });
+                                if (e && e.sequences) Object.keys(e.sequences).forEach(function(s) { eventContigsSet[s] = true; });
+                            });
+                        }
+                    }
                 } else {
-                    // Superbubbles, Alt Paths, Translocation Bridges
+                    // Superbubbles, Alt Paths
                     if (type === 'superbubbles') {
                         eventRoleTitle = 'Interior Allele / Cassette Carriers';
                         refRoleTitle = 'Conserved Boundary / Alternate Carriers';
                     } else if (type === 'alt_paths') {
                         eventRoleTitle = 'Accessory Island / Indel Carriers';
                         refRoleTitle = 'Backbone Reference (Without Detour)';
-                    } else if (type === 'translocation_bridges') {
-                        eventRoleTitle = 'Translocation / Replicon Bridge Carriers';
-                        refRoleTitle = 'Unbridged / Separate Replicon Reference';
                     }
 
                     focalIds.forEach(function(nid) {
@@ -3215,7 +3313,12 @@ var loadGexfDependencies = function(callback) {
                 } else if (type === 'translocation_bridges') {
                     if (bridgeEventIds.length > 0) {
                         backendIdBadge = formatIdList('Bridge', bridgeEventIds, 3);
-                        backendIdSummary = 'bridge_event_id = ' + bridgeEventIds.join(', ');
+                        backendIdSummary = 'Translocation Bridge Path · bridge_event_id = ' + bridgeEventIds.join(', ');
+                    } else {
+                        backendIdBadge = 'Replicon Hub';
+                        backendIdSummary = 'Cross-Replicon Hub / Shared Block Bridge (block = Replicon Bridge; Node IDs: ' +
+                            focalIds.slice(0, 6).map(function(x) { return '#' + x; }).join(', ') +
+                            (focalIds.length > 6 ? ' ...' : '') + ')';
                     }
                 } else if (type === 'breaks') {
                     if (scaffoldEventIds.length > 0) {
@@ -3551,7 +3654,7 @@ var loadGexfDependencies = function(callback) {
 
             var gKeys = Object.keys(byGenome);
             var preferMultiContigEvent = Boolean(
-                isEvent && (phenomType === 'fragmented_paralogs' || phenomType === 'breaks' || phenomType === 'rearrangements') &&
+                isEvent && (phenomType === 'fragmented_paralogs' || phenomType === 'breaks' || phenomType === 'rearrangements' || phenomType === 'translocation_bridges') &&
                 gKeys.some(function(g) { return (byGenome[g] || []).length >= 2; })
             );
             var preferHighCopyEvent = Boolean(
@@ -3647,10 +3750,22 @@ var loadGexfDependencies = function(callback) {
 
         applyPhenomenonLocusState: function(autoPan) {
             if (!window.GexfJS || !GexfJS.params || !GexfJS.graph) return;
-            var loci = GexfJS.params.phenomenonLoci || [];
-            var idx = (typeof GexfJS.params.activeLocusIndex === 'number') ? GexfJS.params.activeLocusIndex : -1;
+            var phenomLoci = GexfJS.params.phenomenonLoci || [];
+            var phenomIdx = (GexfJS.params.activePhenomenon && typeof GexfJS.params.activeLocusIndex === 'number') ? GexfJS.params.activeLocusIndex : -1;
+            var specLoci = GexfJS.params.specialtyLoci || [];
+            var specIdx = (typeof GexfJS.params.activeSpecialtyLocusIndex === 'number') ? GexfJS.params.activeSpecialtyLocusIndex : -1;
+
+            var isSinglePhenom = (phenomIdx >= 0 && phenomIdx < phenomLoci.length);
+            var isSingleSpec = (!isSinglePhenom && specIdx >= 0 && specIdx < specLoci.length);
+            var focusedLoc = isSinglePhenom ? phenomLoci[phenomIdx] : (isSingleSpec ? specLoci[specIdx] : null);
+            var isSingleAny = Boolean(focusedLoc);
+
             var hlColor = GexfJS.params.highlightColorOverride || '#d500f9';
-            var filterMode = GexfJS.params.locusFilterMode || 'locus'; // 'locus' (Event + Ref), 'event' (Event only), 'subgraph', or 'off'
+            var phenomFilter = GexfJS.params.phenomFilterMode || GexfJS.params.locusFilterMode || 'locus';
+            var specFilter = GexfJS.params.specialtyFilterMode || 'locus';
+            var filterMode = isSingleSpec ? specFilter : phenomFilter; // 'locus' (Event + Ref), 'event' (Event only), 'subgraph', or 'off'
+            GexfJS.params.locusFilterMode = filterMode;
+
             var activePhenom = GexfJS.params.activePhenomenon;
             var isCnvPhenom = (activePhenom === 'tandem_repeats' || activePhenom === 'fragmented_paralogs' || activePhenom === 'remote_cnv');
 
@@ -3661,6 +3776,7 @@ var loadGexfDependencies = function(callback) {
             GexfJS.params.dashedEdges = {};
             GexfJS.params.referenceEdges = {};
             GexfJS.params.locusContigFilter = {};
+            GexfJS.params.focusedLocusNodes = {};
             GexfJS.params.locusSpotlightActive = false;
             GexfJS.params.locusNodeSpotlight = {};
             GexfJS.params.locusEdgeSpotlight = {};
@@ -3668,55 +3784,93 @@ var loadGexfDependencies = function(callback) {
             GexfJS.params.currentNode = -1;
             this.rebuildPinnedElements();
 
-            var isSingleLocus = (idx >= 0 && idx < loci.length);
-            GexfJS.params.focusLocusActive = isSingleLocus;
-            var targetLoci = isSingleLocus ? [loci[idx]] : loci;
+            this._activeHighlightedPathKey = null;
+            GexfJS.params.focusLocusActive = isSingleAny;
+            GexfJS.params.specialtyLocusVisitActive = Boolean(isSingleSpec);
+            GexfJS.params.specialtyLocusColor = (isSingleSpec && focusedLoc) ? (focusedLoc.primaryColor || '#d32f2f') : null;
 
-            targetLoci.forEach(function(loc) {
-                loc.focalNodeIds.forEach(function(nid) {
-                    GexfJS.params.activeNodes[nid] = true;
-                    GexfJS.params.pinnedElements['n_' + nid] = hlColor;
-                    if ((isSingleLocus || isCnvPhenom) && loc.nodeBadges && loc.nodeBadges[nid]) {
-                        GexfJS.params.cnvNodeBadges[nid] = loc.nodeBadges[nid];
+            // 1. Apply Graph Annotation phenomenon highlight layer (global or single focused phenomenon locus)
+            if (activePhenom && phenomLoci.length > 0) {
+                var targetPhenomLoci = isSinglePhenom ? [phenomLoci[phenomIdx]] : phenomLoci;
+                targetPhenomLoci.forEach(function(loc) {
+                    loc.focalNodeIds.forEach(function(nid) {
+                        GexfJS.params.activeNodes[nid] = true;
+                        GexfJS.params.pinnedElements['n_' + nid] = hlColor;
+                        if ((isSinglePhenom || isCnvPhenom) && loc.nodeBadges && loc.nodeBadges[nid]) {
+                            GexfJS.params.cnvNodeBadges[nid] = loc.nodeBadges[nid];
+                        }
+                    });
+                    loc.anchorNodeIds.forEach(function(aid) {
+                        if (!GexfJS.params.activeNodes[aid]) {
+                            GexfJS.params.anchorNodes[aid] = true;
+                        }
+                    });
+                    loc.activeEdgeIds.forEach(function(eid) {
+                        GexfJS.params.activeEdges[eid] = true;
+                        GexfJS.params.pinnedElements['e_' + eid] = hlColor;
+                        if (GexfJS.params.allPhenomDashedEdges && GexfJS.params.allPhenomDashedEdges[eid]) {
+                            GexfJS.params.dashedEdges[eid] = true;
+                        }
+                    });
+                    if (isSinglePhenom && loc.referenceEdgeIds) {
+                        loc.referenceEdgeIds.forEach(function(reid) {
+                            if (!GexfJS.params.activeEdges[reid]) {
+                                GexfJS.params.referenceEdges[reid] = true;
+                            }
+                        });
                     }
                 });
-                loc.anchorNodeIds.forEach(function(aid) {
+            }
+
+            // 2. Apply Focused Single Specialty Locus layer (preserving inner node fills so Graph Annotations / Heatmaps / Blocks stay visible inside the dotted rings)
+            if (isSingleSpec && focusedLoc) {
+                var specEdgeCol = focusedLoc.primaryColor || '#d32f2f';
+                focusedLoc.focalNodeIds.forEach(function(nid) {
+                    GexfJS.params.activeNodes[nid] = true;
+                });
+                focusedLoc.anchorNodeIds.forEach(function(aid) {
                     if (!GexfJS.params.activeNodes[aid]) {
                         GexfJS.params.anchorNodes[aid] = true;
                     }
                 });
-                loc.activeEdgeIds.forEach(function(eid) {
+                (focusedLoc.activeEdgeIds || []).forEach(function(eid) {
                     GexfJS.params.activeEdges[eid] = true;
-                    GexfJS.params.pinnedElements['e_' + eid] = hlColor;
-                    if (GexfJS.params.allPhenomDashedEdges && GexfJS.params.allPhenomDashedEdges[eid]) {
-                        GexfJS.params.dashedEdges[eid] = true;
+                    if (!GexfJS.params.pinnedElements['e_' + eid]) {
+                        GexfJS.params.pinnedElements['e_' + eid] = specEdgeCol;
                     }
                 });
-                if (isSingleLocus && loc.referenceEdgeIds) {
-                    loc.referenceEdgeIds.forEach(function(reid) {
+                if (focusedLoc.referenceEdgeIds) {
+                    focusedLoc.referenceEdgeIds.forEach(function(reid) {
                         if (!GexfJS.params.activeEdges[reid]) {
                             GexfJS.params.referenceEdges[reid] = true;
                         }
                     });
                 }
-            });
+            }
 
-            // Apply dynamic contig filtering when focused on a single locus
-            if (isSingleLocus && filterMode !== 'off' && filterMode !== 'subgraph') {
-                var activeLoc = loci[idx];
-                var sourceContigSet = (filterMode === 'event' && Object.keys(activeLoc.eventOnlyContigs).length > 0)
-                    ? activeLoc.eventOnlyContigs
-                    : activeLoc.allLocusContigs;
+            // Record exact focused locus node membership (focal + 1-hop anchors) for clean subgraph filtering & focused label layout
+            if (isSingleAny && focusedLoc) {
+                focusedLoc.focalNodeIds.forEach(function(nid) { GexfJS.params.focusedLocusNodes[nid] = true; });
+                focusedLoc.anchorNodeIds.forEach(function(aid) { GexfJS.params.focusedLocusNodes[aid] = true; });
+            }
+
+            // 3. Apply dynamic contig filtering when focused on a single locus (Phenomenon or Specialty)
+            if (isSingleAny && focusedLoc && filterMode !== 'off' && filterMode !== 'subgraph') {
+                var sourceContigSet = (filterMode === 'event' && Object.keys(focusedLoc.eventOnlyContigs).length > 0)
+                    ? focusedLoc.eventOnlyContigs
+                    : focusedLoc.allLocusContigs;
                 Object.keys(sourceContigSet).forEach(function(cid) {
                     GexfJS.params.locusContigFilter[cid] = true;
                 });
             }
 
-            // Compute Locus Contig Spotlight (dynamic highlighting of selected contig(s) within and beyond the focused locus)
-            var spotMap = GexfJS.params.locusSpotlightContigs || {};
-            var spotContigIds = isSingleLocus ? Object.keys(spotMap) : [];
-            if (isSingleLocus && spotContigIds.length > 0) {
-                var sLoc = loci[idx];
+            // 4. Compute Locus Contig Spotlight (dynamic highlighting of selected contig(s) within and beyond the focused locus)
+            var spotMap = isSingleSpec
+                ? (GexfJS.params.specialtySpotlightContigs || {})
+                : (GexfJS.params.locusSpotlightContigs || {});
+            var spotContigIds = isSingleAny ? Object.keys(spotMap) : [];
+            if (isSingleAny && focusedLoc && spotContigIds.length > 0) {
+                var sLoc = focusedLoc;
                 var contigPol = this.getContigPolarities();
                 var allLocNodeIds = sLoc.focalNodeIds.concat(sLoc.anchorNodeIds);
                 var locNodeSet = {};
@@ -3799,7 +3953,6 @@ var loadGexfDependencies = function(callback) {
                         var onEdge = Boolean(e.sequences && e.sequences[cid]);
                         var uInfo = (inLocus || onEdge) ? extractFeatInfo(uNode, cid) : null;
                         var vInfo = (inLocus || onEdge) ? extractFeatInfo(vNode, cid) : null;
-                        // Also highlight edge if both endpoint locus nodes contain this contig and the edge is an active/reference locus edge
                         if (!onEdge && inLocus && uInfo && vInfo && (GexfJS.params.activeEdges[e.id] || GexfJS.params.referenceEdges[e.id])) {
                             if ((uInfo.peg !== null && vInfo.peg !== null && Math.abs(vInfo.peg - uInfo.peg) <= 15) ||
                                 (uInfo.pos !== null && vInfo.pos !== null && Math.abs(vInfo.pos - uInfo.pos) <= 15)) {
@@ -3840,10 +3993,10 @@ var loadGexfDependencies = function(callback) {
 
             GexfJS.params.path_active = !jQuery.isEmptyObject(GexfJS.params.activeEdges);
 
-            // Auto-pan & high-magnification auto-zoom to frame the active locus and its flanking anchors
-            if (autoPan && isSingleLocus) {
-                var loc = loci[idx];
-                var siteIdx = (typeof GexfJS.params.activeRemoteSiteIndex === 'number') ? GexfJS.params.activeRemoteSiteIndex : -1;
+            // 5. Auto-pan & high-magnification auto-zoom to frame the active locus and its flanking anchors
+            if (autoPan && isSingleAny && focusedLoc) {
+                var loc = focusedLoc;
+                var siteIdx = (isSinglePhenom && typeof GexfJS.params.activeRemoteSiteIndex === 'number') ? GexfJS.params.activeRemoteSiteIndex : -1;
                 var frameNodeIds = (loc.remoteSites && siteIdx >= 0 && siteIdx < loc.remoteSites.length)
                     ? loc.remoteSites[siteIdx].focalNodeIds.concat(loc.remoteSites[siteIdx].anchorNodeIds)
                     : loc.focalNodeIds.concat(loc.anchorNodeIds);
@@ -4223,14 +4376,371 @@ var loadGexfDependencies = function(callback) {
             }));
         },
 
+        buildSpecialtyLoci: function(markers) {
+            if (!window.GexfJS || !GexfJS.graph || !markers) return [];
+            var markedIds = Object.keys(markers);
+            if (markedIds.length === 0) return [];
+
+            var nodeList = GexfJS.graph.nodeList || [];
+            var edgeList = GexfJS.graph.edgeList || [];
+            var specData = this.specialtyGeneData || { byNodeId: {} };
+            var catsMeta = this.getSpecialtyCategoryMeta();
+
+            var nodeById = {};
+            var nodeIdxById = {};
+            var adjEdgesByNodeId = {};
+            var contigToGenome = {};
+
+            if (this.graphSummary && this.graphSummary.contig_map) {
+                var cm = this.graphSummary.contig_map;
+                Object.keys(cm).forEach(function(gid) {
+                    if (gid === 'info') return;
+                    (cm[gid] || []).forEach(function(cid) {
+                        contigToGenome[cid] = gid;
+                    });
+                });
+            }
+
+            nodeList.forEach(function(n, idx) {
+                if (!n) return;
+                var sid = String(n.id);
+                nodeById[sid] = n;
+                nodeIdxById[sid] = idx;
+                adjEdgesByNodeId[sid] = [];
+                if (n.featureMap) {
+                    Object.keys(n.featureMap).forEach(function(gid) {
+                        if (gid === 'info' || gid === 'md5' || gid === 'start' || gid === 'end') return;
+                        var cMap = n.featureMap[gid];
+                        if (cMap && typeof cMap === 'object') {
+                            Object.keys(cMap).forEach(function(cid) {
+                                if (!contigToGenome[cid]) contigToGenome[cid] = gid;
+                            });
+                        }
+                    });
+                }
+            });
+
+            edgeList.forEach(function(e) {
+                if (!e) return;
+                var u = nodeList[e.source];
+                var v = nodeList[e.target];
+                if (!u || !v) return;
+                var uid = String(u.id);
+                var vid = String(v.id);
+                if (adjEdgesByNodeId[uid]) adjEdgesByNodeId[uid].push({ neighborId: vid, edge: e });
+                if (adjEdgesByNodeId[vid]) adjEdgesByNodeId[vid].push({ neighborId: uid, edge: e });
+            });
+
+            // Connected components among marked specialty nodes (cassettes / operons / islands)
+            var visited = {};
+            var rawComponents = [];
+            markedIds.forEach(function(startId) {
+                if (visited[startId] || !nodeById[startId]) return;
+                var compIds = [];
+                var q = [startId];
+                visited[startId] = true;
+                for (var qi = 0; qi < q.length; qi++) {
+                    var cur = q[qi];
+                    compIds.push(cur);
+                    var inc = adjEdgesByNodeId[cur] || [];
+                    for (var ii = 0; ii < inc.length; ii++) {
+                        var nb = inc[ii].neighborId;
+                        if (markers[nb] && !visited[nb]) {
+                            visited[nb] = true;
+                            q.push(nb);
+                        }
+                    }
+                }
+                rawComponents.push(compIds);
+            });
+
+            var loci = [];
+            rawComponents.forEach(function(compIds) {
+                var focalSet = {};
+                compIds.forEach(function(id) { focalSet[id] = true; });
+                var focalIds = compIds.slice().sort(function(a, b) {
+                    var na = parseInt(a, 10), nb = parseInt(b, 10);
+                    if (!isNaN(na) && !isNaN(nb) && na !== nb) return na - nb;
+                    return String(a).localeCompare(String(b));
+                });
+
+                var anchorSet = {};
+                var internalEdgeSet = {};
+                var boundaryEdgeSet = {};
+                focalIds.forEach(function(fid) {
+                    (adjEdgesByNodeId[fid] || []).forEach(function(item) {
+                        var nb = item.neighborId;
+                        var eid = String(item.edge.id);
+                        if (focalSet[nb]) {
+                            internalEdgeSet[eid] = true;
+                        } else {
+                            anchorSet[nb] = true;
+                            boundaryEdgeSet[eid] = true;
+                        }
+                    });
+                });
+
+                var anchorIds = Object.keys(anchorSet).sort(function(a, b) {
+                    var na = parseInt(a, 10), nb = parseInt(b, 10);
+                    if (!isNaN(na) && !isNaN(nb) && na !== nb) return na - nb;
+                    return String(a).localeCompare(String(b));
+                });
+
+                // Direct reference/bypass edges connecting flanking anchors without entering the specialty cassette
+                var referenceEdgeSet = {};
+                anchorIds.forEach(function(aid) {
+                    (adjEdgesByNodeId[aid] || []).forEach(function(item) {
+                        if (anchorSet[item.neighborId]) {
+                            referenceEdgeSet[String(item.edge.id)] = true;
+                        }
+                    });
+                });
+
+                var eventGenomesSet = {};
+                var eventContigsSet = {};
+                var refGenomesSet = {};
+                var refContigsSet = {};
+                var genomeCopies = {};
+
+                focalIds.forEach(function(nid) {
+                    var n = nodeById[nid];
+                    if (!n) return;
+                    if (n.genomes) Object.keys(n.genomes).forEach(function(g) { eventGenomesSet[g] = true; });
+                    if (n.sequences) Object.keys(n.sequences).forEach(function(s) { eventContigsSet[s] = true; });
+                    if (n.featureMap) {
+                        Object.keys(n.featureMap).forEach(function(g) {
+                            if (g === 'info' || g === 'md5' || g === 'start' || g === 'end') return;
+                            eventGenomesSet[g] = true;
+                            var cMap = n.featureMap[g];
+                            var fTotal = 0;
+                            if (cMap && typeof cMap === 'object') {
+                                Object.keys(cMap).forEach(function(s) {
+                                    eventContigsSet[s] = true;
+                                    var arr = cMap[s];
+                                    fTotal += Array.isArray(arr) ? arr.length : 1;
+                                });
+                            }
+                            if (fTotal > (genomeCopies[g] || 0)) genomeCopies[g] = fTotal;
+                        });
+                    }
+                });
+
+                anchorIds.forEach(function(aid) {
+                    var an = nodeById[aid];
+                    if (!an) return;
+                    if (an.genomes) {
+                        Object.keys(an.genomes).forEach(function(g) {
+                            if (!eventGenomesSet[g]) refGenomesSet[g] = true;
+                        });
+                    }
+                    if (an.sequences) {
+                        Object.keys(an.sequences).forEach(function(s) {
+                            if (eventContigsSet[s] || refContigsSet[s]) return;
+                            var g = contigToGenome[s];
+                            if (g && eventGenomesSet[g] && !refGenomesSet[g]) {
+                                eventContigsSet[s] = true;
+                            } else {
+                                refContigsSet[s] = true;
+                            }
+                        });
+                    }
+                });
+
+                var allLocusGenomes = {};
+                var allLocusContigs = {};
+                Object.keys(eventGenomesSet).forEach(function(g) { allLocusGenomes[g] = true; });
+                Object.keys(refGenomesSet).forEach(function(g) { allLocusGenomes[g] = true; });
+                Object.keys(eventContigsSet).forEach(function(s) { allLocusContigs[s] = true; });
+                Object.keys(refContigsSet).forEach(function(s) { allLocusContigs[s] = true; });
+
+                // Aggregate active stacked specialty categories, sources, feature counts, and gene symbols in this locus
+                var catSet = {};
+                var srcSet = {};
+                var featSet = {};
+                var geneSymbols = [];
+
+                focalIds.forEach(function(nid) {
+                    var mInfo = markers[nid];
+                    if (mInfo && Array.isArray(mInfo.categories)) {
+                        mInfo.categories.forEach(function(c) { catSet[c] = true; });
+                    }
+                    var nSpec = specData.byNodeId && specData.byNodeId[nid];
+                    if (nSpec && nSpec.categories) {
+                        Object.keys(catSet).forEach(function(prop) {
+                            var recs = nSpec.categories[prop] || [];
+                            recs.forEach(function(r) {
+                                if (r.source) srcSet[r.source] = true;
+                                if (r.patric_id) featSet[r.patric_id] = true;
+                                if (r.gene) {
+                                    var gSym = String(r.gene).trim();
+                                    if (gSym && geneSymbols.indexOf(gSym) === -1) geneSymbols.push(gSym);
+                                }
+                            });
+                        });
+                    }
+                });
+
+                var locCategories = [];
+                var locTags = [];
+                var locColors = [];
+                catsMeta.forEach(function(cm) {
+                    if (catSet[cm.property]) {
+                        locCategories.push(cm.property);
+                        locTags.push(cm.tag);
+                        locColors.push(cm.color);
+                    }
+                });
+
+                var namedLabels = [];
+                var fallbackLabels = [];
+                focalIds.forEach(function(nid) {
+                    var n = nodeById[nid];
+                    if (!n) return;
+                    var lbl = String(n.label || n.id).trim();
+                    if (lbl.toLowerCase().indexOf('hypothetical') === -1 && lbl.toLowerCase().indexOf('fig|') === -1) {
+                        if (namedLabels.indexOf(lbl) === -1) namedLabels.push(lbl);
+                    } else if (fallbackLabels.indexOf(lbl) === -1) {
+                        fallbackLabels.push(lbl);
+                    }
+                });
+
+                var titleCandidates = geneSymbols.length > 0 ? geneSymbols : (namedLabels.length > 0 ? namedLabels : fallbackLabels);
+                var shortTitle = titleCandidates.slice(0, 3).map(function(l) {
+                    return l.length > 24 ? l.substr(0, 22) + '...' : l;
+                }).join(' / ');
+                if (!shortTitle) shortTitle = 'Node ' + focalIds[0];
+
+                var activeEdgeIds = Object.keys(internalEdgeSet);
+                if (activeEdgeIds.length === 0) {
+                    // For a single-gene specialty locus, include its immediate carrier edges to flanking context when focused
+                    Object.keys(boundaryEdgeSet).forEach(function(beid) {
+                        var be = GexfJS.graph.edgeLookup ? GexfJS.graph.edgeLookup[beid] : null;
+                        if (!be) return;
+                        var hasCarrier = false;
+                        if (be.sequences && Object.keys(be.sequences).length > 0) {
+                            Object.keys(be.sequences).forEach(function(s) {
+                                if (eventContigsSet[s]) hasCarrier = true;
+                            });
+                        } else if (be.genomes) {
+                            Object.keys(be.genomes).forEach(function(g) {
+                                if (eventGenomesSet[g]) hasCarrier = true;
+                            });
+                        }
+                        if (hasCarrier) activeEdgeIds.push(beid);
+                    });
+                }
+
+                var evGenCount = Object.keys(eventGenomesSet).length;
+                var totGenCount = Object.keys(allLocusGenomes).length;
+
+                loci.push({
+                    focalNodeIds: focalIds,
+                    anchorNodeIds: anchorIds,
+                    internalEdgeIds: Object.keys(internalEdgeSet),
+                    activeEdgeIds: activeEdgeIds,
+                    referenceEdgeIds: Object.keys(referenceEdgeSet),
+                    eventGenomes: Object.keys(eventGenomesSet),
+                    eventContigs: Object.keys(eventContigsSet),
+                    refGenomes: Object.keys(refGenomesSet),
+                    refContigs: Object.keys(refContigsSet),
+                    allLocusContigs: allLocusContigs,
+                    eventOnlyContigs: eventContigsSet,
+                    genomeCopies: genomeCopies,
+                    contigToGenome: contigToGenome,
+                    eventRoleTitle: 'Specialty Gene Carriers',
+                    refRoleTitle: 'Flanking Context (Non-Carriers)',
+                    genomeCount: evGenCount || totGenCount,
+                    totalLocusGenomes: totGenCount,
+                    contigCount: Object.keys(eventContigsSet).length || Object.keys(allLocusContigs).length,
+                    totalLocusContigs: Object.keys(allLocusContigs).length,
+                    shortTitle: shortTitle,
+                    categories: locCategories,
+                    categoryTags: locTags,
+                    categoryColors: locColors,
+                    primaryColor: locColors[0] || '#d32f2f',
+                    catBadge: locTags.join('/'),
+                    sources: Object.keys(srcSet),
+                    featureCount: Object.keys(featSet).length,
+                    geneSymbols: geneSymbols,
+                    nodeBadges: {},
+                    remoteSites: [],
+                    relatedParalogLoci: [],
+                    nodeIdxById: nodeIdxById,
+                    nodeById: nodeById
+                });
+            });
+
+            // Sort loci: multi-gene cassettes / multi-category hits first, then carrier genome count
+            loci.sort(function(a, b) {
+                if (b.focalNodeIds.length !== a.focalNodeIds.length) return b.focalNodeIds.length - a.focalNodeIds.length;
+                if (b.categories.length !== a.categories.length) return b.categories.length - a.categories.length;
+                if (b.genomeCount !== a.genomeCount) return b.genomeCount - a.genomeCount;
+                var ia = parseInt(a.focalNodeIds[0], 10), ib = parseInt(b.focalNodeIds[0], 10);
+                if (!isNaN(ia) && !isNaN(ib) && ia !== ib) return ia - ib;
+                return String(a.shortTitle).localeCompare(String(b.shortTitle));
+            });
+
+            loci.forEach(function(loc, idx) {
+                loc.index = idx;
+                var tagPart = loc.catBadge ? (' [' + loc.catBadge + ']') : '';
+                loc.dropdownLabel = '#' + (idx + 1) + tagPart + ': ' + loc.shortTitle + ' (' + loc.focalNodeIds.length + (loc.focalNodeIds.length === 1 ? ' gene, ' : ' genes, ') + loc.genomeCount + ' gen)';
+            });
+
+            return loci;
+        },
+
+        getColocalizedPhenomenaForNodes: function(focalIds) {
+            if (!focalIds || focalIds.length === 0) return [];
+            var focalLookup = {};
+            focalIds.forEach(function(nid) { focalLookup[String(nid)] = true; });
+            var phenomList = [
+                { type: 'superbubbles', label: 'Bounded Variable Locus', bg: '#e3f2fd', fg: '#1565c0', border: '#64b5f6' },
+                { type: 'tandem_repeats', label: 'Local / Tandem CNV', bg: '#fff3e0', fg: '#e65100', border: '#ffb74d' },
+                { type: 'fragmented_paralogs', label: 'Fragmented CNV', bg: '#fce4ec', fg: '#ad1457', border: '#f06292' },
+                { type: 'remote_cnv', label: 'Remote CNV Cluster', bg: '#e1f5fe', fg: '#01579b', border: '#4fc3f7' },
+                { type: 'rearrangements', label: 'Synteny Breakpoint', bg: '#ffebee', fg: '#c62828', border: '#e57373' },
+                { type: 'rearrangement_junctions', label: 'Rearrangement Junction', bg: '#fbe9e7', fg: '#bf360c', border: '#ff8a65' },
+                { type: 'translocation_bridges', label: 'Translocation Bridge', bg: '#e0f2f1', fg: '#00695c', border: '#4db6ac' },
+                { type: 'inversions', label: 'Inverted Block', bg: '#ede7f6', fg: '#4527a0', border: '#9575cd' },
+                { type: 'breaks', label: 'Scaffold / Repeat Break', bg: '#e8f5e9', fg: '#2e7d32', border: '#81c784' }
+            ];
+            var hits = [];
+            var self = this;
+            phenomList.forEach(function(pm) {
+                var pData = self.getPhenomenonData(pm.type);
+                var pLoci = (pData && pData.loci) ? pData.loci : [];
+                pLoci.forEach(function(pLoc) {
+                    var isFocalHit = (pLoc.focalNodeIds || []).some(function(id) { return Boolean(focalLookup[String(id)]); });
+                    var isAnchorHit = !isFocalHit && (pLoc.anchorNodeIds || []).some(function(id) { return Boolean(focalLookup[String(id)]); });
+                    if (isFocalHit || isAnchorHit) {
+                        hits.push({
+                            type: pm.type,
+                            locusIndex: pLoc.index,
+                            label: pm.label + ' #' + (pLoc.index + 1) + (isAnchorHit ? ' (Anchor)' : ''),
+                            bg: pm.bg,
+                            fg: pm.fg,
+                            border: pm.border
+                        });
+                    }
+                });
+            });
+            return hits;
+        },
+
         rebuildSpecialtyNodeMarkers: function() {
             if (!window.GexfJS || !GexfJS.params) return;
             var activeCats = GexfJS.params.activeSpecialtyCategories || {};
             var activeKeys = Object.keys(activeCats).filter(function(k) { return Boolean(activeCats[k]); });
             var markers = {};
 
+            // Snapshot previously focused specialty locus focal nodes so stacking/unstacking another category preserves the user's current locus if still present
+            var prevLoci = GexfJS.params.specialtyLoci || [];
+            var prevIdx = (typeof GexfJS.params.activeSpecialtyLocusIndex === 'number') ? GexfJS.params.activeSpecialtyLocusIndex : -1;
+            var prevFocalIds = (prevIdx >= 0 && prevLoci[prevIdx]) ? prevLoci[prevIdx].focalNodeIds : null;
+
             if (activeKeys.length > 0 && this.specialtyGeneData && this.specialtyGeneData.byCategory) {
                 var catsMeta = this.getSpecialtyCategoryMeta();
+                var byNodeId = this.specialtyGeneData.byNodeId || {};
                 catsMeta.forEach(lang.hitch(this, function(cMeta) {
                     var prop = cMeta.property;
                     if (!activeCats[prop]) return;
@@ -4239,6 +4749,7 @@ var loadGexfDependencies = function(callback) {
                     Object.keys(catEntry.nodes).forEach(function(nid) {
                         if (!markers[nid]) {
                             markers[nid] = {
+                                nodeIndex: (byNodeId[nid] && typeof byNodeId[nid].nodeIndex === 'number') ? byNodeId[nid].nodeIndex : undefined,
                                 colors: [],
                                 tags: [],
                                 categories: [],
@@ -4265,6 +4776,31 @@ var loadGexfDependencies = function(callback) {
             }
 
             GexfJS.params.specialtyNodeMarkers = markers;
+            var newLoci = (activeKeys.length > 0) ? this.buildSpecialtyLoci(markers) : [];
+            GexfJS.params.specialtyLoci = newLoci;
+
+            if (activeKeys.length === 0) {
+                GexfJS.params.activeSpecialtyLocusIndex = -1;
+                GexfJS.params.specialtySpotlightContigs = {};
+                this.specialtyCardCollapsed = false;
+            } else if (prevFocalIds && prevFocalIds.length > 0) {
+                var matchedNewIdx = -1;
+                var prevSet = {};
+                prevFocalIds.forEach(function(id) { prevSet[id] = true; });
+                for (var li = 0; li < newLoci.length; li++) {
+                    if (newLoci[li].focalNodeIds.some(function(id) { return Boolean(prevSet[id]); })) {
+                        matchedNewIdx = li;
+                        break;
+                    }
+                }
+                GexfJS.params.activeSpecialtyLocusIndex = matchedNewIdx;
+                if (matchedNewIdx === -1) {
+                    GexfJS.params.specialtySpotlightContigs = {};
+                }
+            } else {
+                GexfJS.params.activeSpecialtyLocusIndex = -1;
+            }
+
             if (GexfJS.oldParams) {
                 delete GexfJS.oldParams.zoomLevel;
             }
@@ -4305,6 +4841,10 @@ var loadGexfDependencies = function(callback) {
             var specData = this.specialtyGeneData || { byCategory: {}, byNodeId: {}, loaded: false };
             var activeSpecCats = (window.GexfJS && GexfJS.params && GexfJS.params.activeSpecialtyCategories) ? GexfJS.params.activeSpecialtyCategories : {};
             var activeSpecKeys = specMetaList.map(function(m) { return m.property; }).filter(function(p) { return Boolean(activeSpecCats[p]); });
+            var presentSpecKeys = specMetaList.map(function(m) { return m.property; }).filter(function(p) {
+                var ce = specData.byCategory && specData.byCategory[p];
+                return Boolean(ce && ce.nodes && Object.keys(ce.nodes).length > 0);
+            });
             var specMarkers = (window.GexfJS && GexfJS.params && GexfJS.params.specialtyNodeMarkers) ? GexfJS.params.specialtyNodeMarkers : {};
             var markedNodeIds = Object.keys(specMarkers);
             var totalSpecNodes = specData.byNodeId ? Object.keys(specData.byNodeId).length : 0;
@@ -4313,7 +4853,7 @@ var loadGexfDependencies = function(callback) {
                 ? ' <span style="font-size:0.8em; color:#666; font-weight:normal; margin-left:4px;"><i class="fa fa-spinner fa-spin"></i> querying sp_gene...</span>'
                 : '';
             var specActiveBadge = activeSpecKeys.length > 0
-                ? ' <span style="display:inline-block; padding:1px 7px; font-size:0.78em; background:#d32f2f; color:#fff; border-radius:10px; margin-left:6px;" title="' + markedNodeIds.length + ' nodes currently marked on canvas">' + markedNodeIds.length + ' marked</span>'
+                ? ' <span style="display:inline-block; padding:1px 7px; font-size:0.78em; background:#d32f2f; color:#fff; border-radius:10px; margin-left:6px;" title="' + markedNodeIds.length + ' nodes currently marked across ' + activeSpecKeys.length + ' category(ies)">' + markedNodeIds.length + ' marked</span>'
                 : (specData.loaded ? ' <span style="font-size:0.8em; font-weight:normal; color:#666; margin-left:4px;">(' + totalSpecNodes + ' nodes)</span>' : '');
 
             html += '<details' + specOpenAttr + ' ontoggle="window.onSpecialtyDetailsToggle(this.open)" style="margin-bottom:10px; border:1px solid #d5dfe8; border-radius:5px; background:#fff;">';
@@ -4324,7 +4864,15 @@ var loadGexfDependencies = function(callback) {
             }
             html += '</summary>';
             html += '<div style="padding:6px 8px;">';
-            html += '<div style="font-size:0.78em; color:#666; margin-bottom:6px; line-height:1.3;">Marks nodes with an <b>outer segmented halo + &#9670; diamond badge + [TAG]</b> so Specialty Genes can be layered simultaneously over Graph Annotations, Heatmaps &amp; Syntenic Blocks:</div>';
+            html += '<div style="font-size:0.78em; color:#666; margin-bottom:6px; line-height:1.3; display:flex; align-items:flex-start; justify-content:space-between; gap:6px;">';
+            html += '<span>Click multiple categories to stack <b>dotted outer rings + &#9670; beacons</b> simultaneously over Graph Annotations, Heatmaps &amp; Blocks:</span>';
+            if (presentSpecKeys.length > 1) {
+                var allPresentSelected = presentSpecKeys.every(function(p) { return Boolean(activeSpecCats[p]); });
+                if (!allPresentSelected) {
+                    html += '<a href="javascript:void(0)" onclick="window.selectAllPresentSpecialtyCategories(event); return false;" style="flex-shrink:0; font-weight:bold; color:#b71c1c; text-decoration:underline; white-space:nowrap;" title="Highlight and stack all ' + presentSpecKeys.length + ' specialty gene categories present in this graph">Stack All (' + presentSpecKeys.length + ')</a>';
+                }
+            }
+            html += '</div>';
 
             specMetaList.forEach(function(cMeta) {
                 var prop = cMeta.property;
@@ -4334,21 +4882,23 @@ var loadGexfDependencies = function(callback) {
                 var srcKeys = Object.keys(catEntry.sources || {});
                 var srcText = srcKeys.length > 0 ? (' | Sources: ' + srcKeys.join(', ')) : '';
                 var isCatActive = Boolean(activeSpecCats[prop]);
+                var canToggle = (nodeCount > 0 || isCatActive);
                 var safePropJs = prop.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
 
                 var rowStyle = isCatActive
-                    ? ('padding:4px 6px; margin-bottom:3px; background:' + cMeta.bg + '; border:1px solid ' + cMeta.border + '; border-radius:5px;')
-                    : 'padding:3px 6px; margin-bottom:2px; border-bottom:1px solid #f0f0f0;';
+                    ? ('padding:4px 6px; margin-bottom:3px; background:' + cMeta.bg + '; border:1px solid ' + cMeta.border + '; border-radius:5px; cursor:pointer;')
+                    : ('padding:3px 6px; margin-bottom:2px; border-bottom:1px solid #f0f0f0;' + (canToggle ? ' cursor:pointer;' : ' opacity:0.75;'));
                 var pillStyle = isCatActive
                     ? ('display:inline-block; min-width:28px; text-align:center; padding:1px 9px; background-color:' + cMeta.color + '; border:1px solid ' + cMeta.color + '; border-radius:12px; color:#fff; font-weight:bold; text-decoration:none; cursor:pointer; flex-shrink:0; margin-left:8px; font-size:0.88em;')
                     : (nodeCount > 0
                         ? 'display:inline-block; min-width:28px; text-align:center; padding:1px 9px; background-color:#eef5fa; border:1px solid #bce8f1; border-radius:12px; color:#31708f; font-weight:bold; text-decoration:none; box-shadow: 0 1px 2px rgba(0,0,0,0.05); cursor:pointer; flex-shrink:0; margin-left:8px; font-size:0.88em;'
                         : 'display:inline-block; min-width:28px; text-align:center; padding:1px 9px; background-color:#f5f5f5; border:1px solid #e0e0e0; border-radius:12px; color:#aaa; font-weight:normal; text-decoration:none; cursor:default; flex-shrink:0; margin-left:8px; font-size:0.88em;');
                 var tooltip = nodeCount > 0
-                    ? (cMeta.label + ': ' + nodeCount + ' gene family node(s), ' + featCount + ' feature(s)' + srcText + ' — Click to toggle marker (Shift+Click or click multiple to combine)')
+                    ? (cMeta.label + ': ' + nodeCount + ' gene family node(s), ' + featCount + ' feature(s)' + srcText + ' — Click to toggle (multiple categories stack together)')
                     : (cMeta.label + ': 0 matching features in this graph');
+                var rowClickAttr = canToggle ? (' onclick="window.toggleSpecialtyCategory(\'' + safePropJs + '\', event); return false;"') : '';
 
-                html += '<div style="' + rowStyle + '">';
+                html += '<div style="' + rowStyle + '"' + rowClickAttr + ' title="' + tooltip.replace(/"/g, '&quot;') + '">';
                 html += '<div style="display:flex; align-items:center; justify-content:space-between;">';
                 html += '<div style="font-size:0.9em; display:flex; align-items:center; gap:5px; padding-right:4px;">';
                 // Orthogonal visual swatch: dashed outer ring + diamond badge
@@ -4358,10 +4908,10 @@ var loadGexfDependencies = function(callback) {
                 html += '<b>' + cMeta.label + '</b>';
                 html += '<span style="font-size:0.75em; padding:0px 4px; border-radius:3px; background:' + cMeta.bg + '; color:' + cMeta.color + '; border:1px solid ' + cMeta.border + '; font-weight:bold;">' + cMeta.tag + '</span>';
                 html += '</div>';
-                if (nodeCount > 0 || isCatActive) {
-                    html += '<a href="javascript:void(0)" style="' + pillStyle + '" onclick="window.toggleSpecialtyCategory(\'' + safePropJs + '\', event); return false;" title="' + tooltip.replace(/"/g, '&quot;') + '">' + nodeCount + '</a>';
+                if (canToggle) {
+                    html += '<span style="' + pillStyle + '">' + nodeCount + (isCatActive ? ' &#10003;' : '') + '</span>';
                 } else {
-                    html += '<span style="' + pillStyle + '" title="' + tooltip.replace(/"/g, '&quot;') + '">0</span>';
+                    html += '<span style="' + pillStyle + '">0</span>';
                 }
                 html += '</div>';
                 if (isCatActive) {
@@ -4370,64 +4920,269 @@ var loadGexfDependencies = function(callback) {
                 html += '</div>';
             });
 
-            // Active Specialty Gene Inspector & Co-Localization Callout
+            // Collapsible In-Section Specialty Locus Explorer Browsing Card (disappears completely when 0 specialty categories are active)
             var activePhenom = (window.GexfJS && GexfJS.params) ? GexfJS.params.activePhenomenon : null;
             if (activeSpecKeys.length > 0) {
+                var selfSpec = this;
                 var specFadeOn = (window.GexfJS && GexfJS.params && GexfJS.params.specialtyFadeActive !== false);
-                html += '<div style="margin-top:6px; padding:6px 8px; background:#fffdf9; border:1px solid #f5c6cb; border-left:3px solid #d32f2f; border-radius:4px; font-size:0.82em;">';
-                html += '<div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px; margin-bottom:4px;">';
-                html += '<b style="color:#b71c1c;">&#9670; Marked Specialty Nodes (' + markedNodeIds.length + ')</b>';
-                html += '<div style="display:flex; align-items:center; gap:8px;">';
-                html += '<label style="cursor:pointer; font-size:0.92em; color:#444; display:inline-flex; align-items:center; gap:3px; margin:0;" title="When no Graph Annotation phenomenon is active, dim unmarked nodes so Specialty Genes stand out">';
+                var specLoci = (window.GexfJS && GexfJS.params && Array.isArray(GexfJS.params.specialtyLoci)) ? GexfJS.params.specialtyLoci : [];
+                var activeSpecLocusIdx = (window.GexfJS && GexfJS.params && typeof GexfJS.params.activeSpecialtyLocusIndex === 'number')
+                    ? GexfJS.params.activeSpecialtyLocusIndex
+                    : -1;
+                var specFilterMode = (window.GexfJS && GexfJS.params && GexfJS.params.specialtyFilterMode) ? GexfJS.params.specialtyFilterMode : 'locus';
+                var isCardCollapsed = Boolean(this.specialtyCardCollapsed);
+                var activeSpecTags = specMetaList.filter(function(m) { return Boolean(activeSpecCats[m.property]); }).map(function(m) { return m.tag; });
+                var stackedTagLabel = activeSpecTags.join(' + ');
+
+                html += '<div style="margin-top:7px; padding:7px 8px; background:#fffafa; border:1px solid #f0b6bc; border-left:3px solid #d32f2f; border-radius:5px; font-size:0.83em; line-height:1.35; color:#333;">';
+
+                // Card Header with Collapse / Expand button instead of Clear
+                html += '<div style="display:flex; justify-content:space-between; align-items:center; gap:6px;' + (isCardCollapsed ? '' : ' margin-bottom:5px;') + '">';
+                html += '<b style="color:#b71c1c;"><i class="fa icon-eye"></i> Viewing: ' + stackedTagLabel + ' <span style="font-weight:normal; color:#666;">(' + specLoci.length + (specLoci.length === 1 ? ' locus, ' : ' loci, ') + markedNodeIds.length + (markedNodeIds.length === 1 ? ' node' : ' nodes') + ')</span></b>';
+                html += '<button type="button" onclick="window.toggleSpecialtyCardCollapse(event); return false;" style="padding:1px 8px; background:#fff; border:1px solid #e09ca3; border-radius:10px; color:#8e1d24; font-weight:bold; font-size:0.88em; cursor:pointer; flex-shrink:0;" title="' + (isCardCollapsed ? 'Expand Specialty Locus Explorer card' : 'Collapse browsing card while keeping Specialty Gene markers active on the graph') + '">' + (isCardCollapsed ? 'Expand &#9662;' : 'Collapse &#9652;') + '</button>';
+                html += '</div>';
+
+                // Compact quick controls strip (Dim unmarked + Select All)
+                html += '<div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px; padding-top:' + (isCardCollapsed ? '4px' : '0px') + ';' + (isCardCollapsed ? '' : ' margin-bottom:6px;') + '">';
+                html += '<label style="cursor:pointer; font-size:0.92em; color:#444; display:inline-flex; align-items:center; gap:4px; margin:0;" title="When no Graph Annotation phenomenon is active, dim unmarked nodes so Specialty Genes stand out">';
                 html += '<input type="checkbox" ' + (specFadeOn ? 'checked ' : '') + 'onchange="window.toggleSpecialtyFade(this.checked);" style="margin:0;"> Dim unmarked';
                 html += '</label>';
                 if (markedNodeIds.length > 0) {
-                    html += '<a href="javascript:void(0)" onclick="window.selectSpecialtyNodesInActionBar(); return false;" style="color:#1565c0; font-weight:bold; text-decoration:underline;" title="Load all ' + markedNodeIds.length + ' marked Specialty Gene nodes into the Multi-Node Selection &amp; Action Bar">Select All (' + markedNodeIds.length + ')</a>';
+                    html += '<a href="javascript:void(0)" onclick="window.selectSpecialtyNodesInActionBar(); return false;" style="color:#1565c0; font-weight:bold; text-decoration:underline; font-size:0.92em;" title="Load all ' + markedNodeIds.length + ' marked Specialty Gene nodes into the Multi-Node Selection &amp; Action Bar (for PIN, Feature Group, or Feature List)">Select All (' + markedNodeIds.length + ' nodes)</a>';
                 }
-                html += '</div></div>';
+                html += '</div>';
 
-                // Check intersection if a Graph Annotation phenomenon is ALSO active
-                if (activePhenom && window.GexfJS && GexfJS.params && GexfJS.params.activeNodes) {
-                    var overlapIds = markedNodeIds.filter(function(nid) {
-                        return Boolean(GexfJS.params.activeNodes[nid] || (GexfJS.params.anchorNodes && GexfJS.params.anchorNodes[nid]));
-                    });
-                    html += '<div style="margin-bottom:5px; padding:4px 6px; background:#f3e5f5; border:1px solid #ce93d8; border-radius:4px; color:#4a148c;">';
-                    html += '<b><i class="fa icon-random"></i> Co-localized with active Graph Annotation:</b> ' + overlapIds.length + ' of ' + markedNodeIds.length + ' specialty node(s) lie inside the highlighted phenomenon/locus.';
-                    html += '</div>';
-                }
-
-                // Render clickable chips for marked Specialty Gene nodes
-                if (markedNodeIds.length > 0 && window.GexfJS && GexfJS.graph && Array.isArray(GexfJS.graph.nodeList)) {
-                    var maxSpecChips = 14;
-                    var sortedSpecNids = markedNodeIds.slice().sort(function(a, b) {
-                        if (activePhenom && GexfJS.params && GexfJS.params.activeNodes) {
-                            var aIn = Boolean(GexfJS.params.activeNodes[a] || (GexfJS.params.anchorNodes && GexfJS.params.anchorNodes[a]));
-                            var bIn = Boolean(GexfJS.params.activeNodes[b] || (GexfJS.params.anchorNodes && GexfJS.params.anchorNodes[b]));
-                            if (aIn !== bIn) return aIn ? -1 : 1;
-                        }
-                        return parseInt(a, 10) - parseInt(b, 10);
-                    });
-                    html += '<div style="margin-top:3px;">';
-                    sortedSpecNids.slice(0, maxSpecChips).forEach(lang.hitch(this, function(nid) {
-                        var nEntry = specData.byNodeId && specData.byNodeId[nid];
-                        if (!nEntry || typeof nEntry.nodeIndex !== 'number') return;
-                        var nObj = GexfJS.graph.nodeList[nEntry.nodeIndex];
-                        if (!nObj) return;
-                        var mInfo = specMarkers[nid];
-                        var rawLbl = String(nObj.label || nid);
-                        var shortLbl = rawLbl.length > 22 ? rawLbl.substr(0, 20) + '...' : rawLbl;
-                        var safeLbl = shortLbl.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-                        var cColor = (mInfo && mInfo.primaryColor) ? mInfo.primaryColor : '#d32f2f';
-                        var cTag = (mInfo && mInfo.labelTag) ? mInfo.labelTag : '';
-                        var inActivePhenom = Boolean(activePhenom && GexfJS.params && ((GexfJS.params.activeNodes && GexfJS.params.activeNodes[nid]) || (GexfJS.params.anchorNodes && GexfJS.params.anchorNodes[nid])));
-                        var extraBorder = inActivePhenom ? 'box-shadow:0 0 0 2px #d500f9;' : '';
-                        var chipTitle = (rawLbl + ' [' + cTag + ']' + (inActivePhenom ? ' (Co-localized in active Graph Annotation!)' : '') + ' — Click to center & inspect node').replace(/"/g, '&quot;');
-                        html += '<a href="javascript:void(0)" onclick="window.inspectNodeFromLocus(' + nEntry.nodeIndex + '); return false;" style="display:inline-block; margin:2px 3px 2px 0; padding:1px 6px; background:#fff; border:1.5px solid ' + cColor + '; ' + extraBorder + ' border-radius:10px; color:' + cColor + '; font-weight:bold; text-decoration:none; font-size:0.86em;" title="' + chipTitle + '">&#9670; ' + safeLbl + (cTag ? ' <span style="opacity:0.85;">[' + cTag + ']</span>' : '') + '</a>';
-                    }));
-                    if (sortedSpecNids.length > maxSpecChips) {
-                        html += '<span style="font-size:0.84em; color:#777;"> +' + (sortedSpecNids.length - maxSpecChips) + ' more</span>';
+                if (!isCardCollapsed) {
+                    // Check intersection if a Graph Annotation phenomenon is ALSO active
+                    if (activePhenom && window.GexfJS && GexfJS.params && GexfJS.params.phenomenonLoci) {
+                        var phenomNodeUnion = {};
+                        (GexfJS.params.phenomenonLoci || []).forEach(function(pl) {
+                            (pl.focalNodeIds || []).forEach(function(id) { phenomNodeUnion[id] = true; });
+                            (pl.anchorNodeIds || []).forEach(function(id) { phenomNodeUnion[id] = true; });
+                        });
+                        var overlapNodeIds = markedNodeIds.filter(function(nid) { return Boolean(phenomNodeUnion[nid]); });
+                        var overlapLociCount = specLoci.filter(function(sl) {
+                            return sl.focalNodeIds.some(function(id) { return Boolean(phenomNodeUnion[id]); });
+                        }).length;
+                        html += '<div style="margin-bottom:6px; padding:4px 6px; background:#f3e5f5; border:1px solid #ce93d8; border-radius:4px; color:#4a148c; font-size:0.92em;">';
+                        html += '<b><i class="fa icon-random"></i> Co-localized with active Graph Annotation:</b> ' + overlapLociCount + ' of ' + specLoci.length + ' specialty ' + (specLoci.length === 1 ? 'locus' : 'loci') + ' (' + overlapNodeIds.length + ' nodes) overlap.';
+                        html += '</div>';
                     }
+
+                    // Visual Role Legend
+                    html += '<div style="display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:4px 6px; margin-bottom:6px; background:#fff; border:1px solid #f2cfd3; border-radius:4px; font-size:0.9em;">';
+                    html += '<span style="display:inline-flex; align-items:center;" title="Outer dotted ring + diamond beacon marks Specialty Gene nodes without overwriting inner heatmap, block, or phenomenon fills"><span style="display:inline-block; width:10px; height:10px; border:2px dashed #d32f2f; border-radius:50%; margin-right:4px;"></span><b>Specialty Gene</b></span>';
+                    html += '<span style="display:inline-flex; align-items:center;" title="1-hop flanking conserved neighbor genes when inspecting a single locus"><span style="display:inline-block; width:10px; height:10px; background:#ff7f00; border:2px solid #2e7d32; border-radius:50%; margin-right:4px;"></span><b>Flanking Anchor</b></span>';
+                    html += '<span style="display:inline-flex; align-items:center;" title="Flanking context path in genomes lacking the specialty gene/cassette"><span style="display:inline-block; width:14px; border-top:3px solid #0288d1; margin-right:4px;"></span><b>Non-Carrier Ref</b></span>';
                     html += '</div>';
+
+                    // Specialty Locus Stepper Bar
+                    if (specLoci.length > 0) {
+                        var specBtnStyle = 'padding:3px 7px; background:#fff; border:1px solid #e5989b; border-radius:4px; color:#8e1d24; font-weight:bold; cursor:pointer; font-size:0.92em; flex-shrink:0;';
+                        html += '<div style="margin-bottom:4px; padding:5px; background:#fdecee; border:1px solid #f3c2c6; border-radius:4px;">';
+                        html += '<div style="font-size:0.9em; font-weight:bold; color:#8e1d24; margin-bottom:3px; display:flex; justify-content:space-between;">';
+                        html += '<span>Specialty Locus Explorer (' + specLoci.length + (specLoci.length === 1 ? ' discrete locus' : ' discrete loci') + ')</span>';
+                        if (activeSpecLocusIdx >= 0) {
+                            html += '<a href="javascript:void(0)" onclick="window.selectSpecialtyLocus(-1); return false;" style="font-weight:normal; color:#b71c1c; text-decoration:underline;" title="Zoom out to show all marked Specialty Gene loci at once">Show All</a>';
+                        }
+                        html += '</div>';
+                        html += '<div style="display:flex; align-items:center; gap:4px;">';
+                        html += '<button type="button" style="' + specBtnStyle + '" onclick="window.stepSpecialtyLocus(-1);" title="Step to previous specialty locus and auto-center">&#9664; Prev</button>';
+                        html += '<select onchange="window.selectSpecialtyLocus(this.value);" style="flex-grow:1; min-width:0; padding:3px 4px; border:1px solid #e5989b; border-radius:4px; font-size:0.92em; background:#fff; color:#333;">';
+                        html += '<option value="-1"' + (activeSpecLocusIdx === -1 ? ' selected' : '') + '>All ' + specLoci.length + ' Specialty Loci (Global View)</option>';
+                        specLoci.forEach(function(sloc) {
+                            var selAttr = (sloc.index === activeSpecLocusIdx) ? ' selected' : '';
+                            var safeOpt = sloc.dropdownLabel.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                            html += '<option value="' + sloc.index + '"' + selAttr + '>' + safeOpt + '</option>';
+                        });
+                        html += '</select>';
+                        html += '<button type="button" style="' + specBtnStyle + '" onclick="window.stepSpecialtyLocus(1);" title="Step to next specialty locus and auto-center">Next &#9654;</button>';
+                        html += '</div>';
+
+                        // Focused Single Specialty Locus Anatomy Card
+                        if (activeSpecLocusIdx >= 0 && specLoci[activeSpecLocusIdx]) {
+                            var curSpecLoc = specLoci[activeSpecLocusIdx];
+                            var specSpotContigs = (window.GexfJS && GexfJS.params && GexfJS.params.specialtySpotlightContigs) ? GexfJS.params.specialtySpotlightContigs : {};
+                            var hasSpecSpot = Object.keys(specSpotContigs).length > 0;
+
+                            html += '<div style="margin-top:6px; padding:6px; background:#fff; border:1px solid #f2cfd3; border-radius:4px;">';
+
+                            // Stacked Category Badges & sp_gene Source Summary
+                            html += '<div style="margin-bottom:5px; padding-bottom:4px; border-bottom:1px solid #f7e6e8; display:flex; align-items:center; flex-wrap:wrap; gap:4px;">';
+                            specMetaList.forEach(function(sm) {
+                                if (curSpecLoc.categories.indexOf(sm.property) !== -1) {
+                                    html += '<span style="display:inline-block; padding:1px 6px; border-radius:8px; background:' + sm.bg + '; color:' + sm.color + '; border:1px solid ' + sm.border + '; font-weight:bold; font-size:0.86em;">&#9670; ' + sm.label + ' [' + sm.tag + ']</span>';
+                                }
+                            });
+                            if (curSpecLoc.sources && curSpecLoc.sources.length > 0) {
+                                html += '<span style="font-size:0.84em; color:#666;">Sources: <b>' + curSpecLoc.sources.join(', ') + '</b> (' + curSpecLoc.featureCount + ' feat)</span>';
+                            }
+                            html += '</div>';
+
+                            // Co-localized Graph Annotation Jump Links (if this Specialty Locus overlaps any Synteny/Structural Phenomenon)
+                            var colocHits = this.getColocalizedPhenomenaForNodes(curSpecLoc.focalNodeIds);
+                            if (colocHits.length > 0) {
+                                html += '<div style="margin-bottom:6px; padding:4px 6px; background:#faf5ff; border:1px solid #e1bee7; border-radius:4px;">';
+                                html += '<div style="font-size:0.84em; font-weight:bold; color:#6a1b9a; margin-bottom:2px;">Co-localized Graph Annotations:</div>';
+                                colocHits.slice(0, 6).forEach(function(ch) {
+                                    html += '<a href="javascript:void(0)" onclick="window.openPhenomenonLocusFromNode(\'' + ch.type + '\', ' + ch.locusIndex + '); return false;" style="display:inline-block; margin:1px 3px 1px 0; padding:1px 6px; border-radius:9px; background:' + ch.bg + '; color:' + ch.fg + '; border:1px solid ' + ch.border + '; font-weight:bold; font-size:0.84em; text-decoration:none;" title="Switch Graph Annotation card to ' + ch.label + ' while keeping Specialty Gene markers active">' + ch.label + ' &#8599;</a>';
+                                });
+                                if (colocHits.length > 6) {
+                                    html += '<span style="font-size:0.82em; color:#777;"> +' + (colocHits.length - 6) + ' more</span>';
+                                }
+                                html += '</div>';
+                            }
+
+                            // Dynamic Graph Canvas Filter Selector
+                            html += '<div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:6px; padding-bottom:4px; border-bottom:1px solid #f7e6e8;">';
+                            html += '<span style="font-weight:bold; color:#8e1d24;" title="Controls which nodes and contigs remain visible on the main graph canvas while inspecting this specialty locus"><i class="fa icon-filter"></i> Canvas Filter:</span>';
+                            html += '<select onchange="window.setSpecialtyFilterMode(this.value);" style="padding:2px 4px; border:1px solid #e5989b; border-radius:4px; font-size:0.9em; background:#fffafa; color:#333;">';
+                            html += '<option value="locus"' + (specFilterMode === 'locus' ? ' selected' : '') + '>Locus Contigs (Carriers + Ref) [' + curSpecLoc.totalLocusContigs + ']</option>';
+                            html += '<option value="event"' + (specFilterMode === 'event' ? ' selected' : '') + '>Carrier Contigs Only [' + curSpecLoc.eventContigs.length + ']</option>';
+                            html += '<option value="subgraph"' + (specFilterMode === 'subgraph' ? ' selected' : '') + '>Locus Nodes Only (Specialty + Anchors)</option>';
+                            html += '<option value="off"' + (specFilterMode === 'off' ? ' selected' : '') + '>Full Graph (No Filter)</option>';
+                            html += '</select>';
+                            html += '</div>';
+
+                            // Relative Genome & Contig Comparison (Specialty Carriers vs. Non-Carrier Flanking Context)
+                            var formatSpecGenomeList = function(gids, cids, isCarrier) {
+                                if (gids.length === 0 && cids.length === 0) return '<span style="color:#888; font-style:italic;">None</span>';
+                                var maxItems = 6;
+                                var items = [];
+                                var roleData = selfSpec.getRoleGenomeContigs(curSpecLoc, isCarrier, 'specialty');
+                                var byGenome = roleData.byGenome;
+                                var gKeys = roleData.gKeys;
+                                gKeys.slice(0, maxItems).forEach(function(gid) {
+                                    var gName = (selfSpec.genomeNameMap && selfSpec.genomeNameMap[gid]) ? selfSpec.genomeNameMap[gid] : gid;
+                                    var shortG = gName.length > 26 ? gName.substr(0, 24) + '...' : gName;
+                                    var safeShortG = shortG.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                                    var roleKey = isCarrier ? 'event' : 'reference';
+                                    var gContigs = byGenome[gid] || [];
+                                    var allGSelected = gContigs.length > 0 && gContigs.every(function(c) { return Boolean(specSpotContigs[c]); });
+                                    var anyGSelected = gContigs.some(function(c) { return Boolean(specSpotContigs[c]); });
+                                    var safeContigCsv = gContigs.join(',').replace(/'/g, "&apos;");
+                                    var gLinkStyle = allGSelected
+                                        ? (isCarrier
+                                            ? 'font-weight:bold; color:#8e1d24; background:#fdecee; padding:0px 4px; border-radius:4px; text-decoration:underline; cursor:pointer;'
+                                            : 'font-weight:bold; color:#01579b; background:#b3e5fc; padding:0px 4px; border-radius:4px; text-decoration:underline; cursor:pointer;')
+                                        : (anyGSelected
+                                            ? (isCarrier ? 'font-weight:bold; color:#8e1d24; text-decoration:underline dotted; cursor:pointer;' : 'font-weight:bold; color:#01579b; text-decoration:underline dotted; cursor:pointer;')
+                                            : 'color:#222; text-decoration:underline dotted #888; cursor:pointer;');
+                                    var gTitle = (gName + (gContigs.length > 0 ? ' — Click to spotlight all ' + gContigs.length + ' contig(s) (Shift+Click to compare)' : '')).replace(/"/g, '&quot;');
+                                    var gNameHtml = (gContigs.length > 0)
+                                        ? '<a href="javascript:void(0)" onclick="window.toggleSpecialtyGenomeSpotlight(\'' + safeContigCsv + '\', \'' + roleKey + '\', event); return false;" style="' + gLinkStyle + '" title="' + gTitle + '">' + safeShortG + '</a>'
+                                        : '<span title="' + gTitle + '">' + safeShortG + '</span>';
+
+                                    var contigLinks = gContigs.slice(0, 3).map(function(cid) {
+                                        var safeCid = cid.replace(/'/g, "&apos;");
+                                        var isSelected = Boolean(specSpotContigs[cid]);
+                                        var pillStyle;
+                                        if (isSelected) {
+                                            pillStyle = isCarrier
+                                                ? 'display:inline-block; padding:0px 5px; background:#d32f2f; color:#fff; border:1px solid #8e1d24; border-radius:8px; font-weight:bold; text-decoration:none;'
+                                                : 'display:inline-block; padding:0px 5px; background:#0288d1; color:#fff; border:1px solid #01579b; border-radius:8px; font-weight:bold; text-decoration:none;';
+                                        } else {
+                                            pillStyle = isCarrier
+                                                ? 'display:inline-block; padding:0px 5px; background:#fff; color:#b71c1c; border:1px solid #ef9a9a; border-radius:8px; text-decoration:none;'
+                                                : 'display:inline-block; padding:0px 5px; background:#fff; color:#01579b; border:1px solid #81d4fa; border-radius:8px; text-decoration:none;';
+                                        }
+                                        return '<a href="javascript:void(0)" onclick="window.toggleSpecialtyContigSpotlight(\'' + safeCid + '\', \'' + roleKey + '\', event); return false;" style="' + pillStyle + '" title="Click to highlight ' + safeCid + ' path &amp; direction in this locus (Shift+Click to compare multiple)">' + cid + (isSelected ? ' &#10003;' : '') + '</a>';
+                                    }).join(' ');
+                                    if (gContigs.length > 3) contigLinks += ' +' + (gContigs.length - 3);
+                                    items.push('<div style="margin-bottom:3px;">&bull; ' + gNameHtml + (contigLinks ? ' ' + contigLinks : '') + '</div>');
+                                });
+                                if (gKeys.length > maxItems) {
+                                    items.push('<div style="color:#777; font-style:italic;">+ ' + (gKeys.length - maxItems) + ' more genomes</div>');
+                                }
+                                return items.join('');
+                            };
+
+                            html += '<details open style="margin-bottom:6px; padding-bottom:6px; border-bottom:1px solid #f7e6e8; font-size:0.92em;">';
+                            html += '<summary style="cursor:pointer; font-weight:bold; color:#333; outline:none; display:flex; justify-content:space-between; align-items:center;">';
+                            html += '<span>Relative Genomes &amp; Contigs at Locus</span>';
+                            if (hasSpecSpot) {
+                                html += '<a href="javascript:void(0)" onclick="window.clearSpecialtyContigSpotlight(event); return false;" style="font-size:0.88em; color:#a94442; font-weight:bold; text-decoration:underline;" title="Reset contig spotlight and restore full locus view">Reset Spotlight</a>';
+                            }
+                            html += '</summary>';
+                            html += '<div style="font-size:0.84em; color:#666; margin:2px 0 4px 0;">Click any <b>genome name</b> or <b>contig ID</b> to spotlight its path &amp; direction (Shift+Click to compare):</div>';
+                            html += '<div style="margin-top:4px;">';
+                            html += '<div style="margin-bottom:4px; padding:4px; background:#fff5f5; border-left:3px solid #d32f2f;"><b style="color:#b71c1c;">' + curSpecLoc.eventRoleTitle + ' (' + curSpecLoc.eventGenomes.length + ' gen, ' + curSpecLoc.eventContigs.length + ' seq):</b>' + formatSpecGenomeList(curSpecLoc.eventGenomes, curSpecLoc.eventContigs, true) + '</div>';
+                            if (curSpecLoc.refGenomes.length > 0 || curSpecLoc.refContigs.length > 0) {
+                                html += '<div style="padding:4px; background:#e1f5fe; border-left:3px solid #0288d1;"><b style="color:#01579b;">' + curSpecLoc.refRoleTitle + ' (' + curSpecLoc.refGenomes.length + ' gen, ' + curSpecLoc.refContigs.length + ' seq):</b>' + formatSpecGenomeList(curSpecLoc.refGenomes, curSpecLoc.refContigs, false) + '</div>';
+                            }
+                            html += '</div></details>';
+
+                            var renderSpecNodeChips = function(nodeIds, isAnchor) {
+                                var maxChips = 12;
+                                var shown = nodeIds.slice(0, maxChips);
+                                var chipHtml = '';
+                                shown.forEach(function(nid) {
+                                    var nObj = curSpecLoc.nodeById[nid];
+                                    var nIdx = curSpecLoc.nodeIdxById[nid];
+                                    if (!nObj || typeof nIdx === 'undefined') return;
+                                    var rawLbl = String(nObj.label || nid);
+                                    var shortLbl = rawLbl.length > 26 ? rawLbl.substr(0, 24) + '...' : rawLbl;
+                                    var safeLbl = shortLbl.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                                    var gCount = (nObj.genomes) ? Object.keys(nObj.genomes).length : 0;
+                                    var mInfo = specMarkers[nid];
+                                    var cColor = (!isAnchor && mInfo && mInfo.primaryColor) ? mInfo.primaryColor : '#2e7d32';
+                                    var cTag = (!isAnchor && mInfo && mInfo.labelTag) ? (' [' + mInfo.labelTag + ']') : '';
+                                    var cStyle = isAnchor
+                                        ? 'display:inline-block; margin:2px 3px 2px 0; padding:1px 6px; background:#e8f5e9; border:1px solid #2e7d32; border-radius:10px; color:#1b5e20; font-weight:bold; text-decoration:none; font-size:0.9em;'
+                                        : ('display:inline-block; margin:2px 3px 2px 0; padding:1px 6px; background:#fff; border:1.5px solid ' + cColor + '; border-radius:10px; color:' + cColor + '; font-weight:bold; text-decoration:none; font-size:0.9em;');
+                                    var fullTitle = ('Node #' + nid + cTag + ': ' + rawLbl + ' (' + gCount + ' genomes) — Click to inspect features').replace(/"/g, '&quot;');
+                                    var prefixIcon = isAnchor ? '' : '&#9670; ';
+                                    chipHtml += '<a href="javascript:void(0)" style="' + cStyle + '" onclick="window.inspectNodeFromLocus(' + nIdx + '); return false;" title="' + fullTitle + '">' + prefixIcon + '<span style="opacity:0.85;">#' + nid + '</span> ' + safeLbl + cTag + '</a>';
+                                });
+                                if (nodeIds.length > maxChips) {
+                                    chipHtml += '<span style="font-size:0.85em; color:#777;"> +' + (nodeIds.length - maxChips) + ' more</span>';
+                                }
+                                return chipHtml;
+                            };
+
+                            html += '<div style="margin-bottom:4px;"><b>Specialty Genes (' + curSpecLoc.focalNodeIds.length + '):</b><br>' + renderSpecNodeChips(curSpecLoc.focalNodeIds, false) + '</div>';
+                            if (curSpecLoc.anchorNodeIds.length > 0) {
+                                html += '<div style="margin-bottom:2px;"><b style="color:#1b5e20;">Flanking Anchors (' + curSpecLoc.anchorNodeIds.length + '):</b><br>' + renderSpecNodeChips(curSpecLoc.anchorNodeIds, true) + '</div>';
+                            }
+
+                            html += '</div>';
+                        } else {
+                            // Global view quick-jump node chips across all active stacked specialty categories
+                            if (markedNodeIds.length > 0 && window.GexfJS && GexfJS.graph && Array.isArray(GexfJS.graph.nodeList)) {
+                                var maxGlobalChips = 12;
+                                var sortedGlobalNids = markedNodeIds.slice().sort(function(a, b) {
+                                    if (activePhenom && GexfJS.params && GexfJS.params.activeNodes) {
+                                        var aIn = Boolean(GexfJS.params.activeNodes[a] || (GexfJS.params.anchorNodes && GexfJS.params.anchorNodes[a]));
+                                        var bIn = Boolean(GexfJS.params.activeNodes[b] || (GexfJS.params.anchorNodes && GexfJS.params.anchorNodes[b]));
+                                        if (aIn !== bIn) return aIn ? -1 : 1;
+                                    }
+                                    return parseInt(a, 10) - parseInt(b, 10);
+                                });
+                                html += '<div style="margin-top:5px;">';
+                                sortedGlobalNids.slice(0, maxGlobalChips).forEach(function(nid) {
+                                    var nEntry = specData.byNodeId && specData.byNodeId[nid];
+                                    if (!nEntry || typeof nEntry.nodeIndex !== 'number') return;
+                                    var nObj = GexfJS.graph.nodeList[nEntry.nodeIndex];
+                                    if (!nObj) return;
+                                    var mInfo = specMarkers[nid];
+                                    var rawLbl = String(nObj.label || nid);
+                                    var shortLbl = rawLbl.length > 22 ? rawLbl.substr(0, 20) + '...' : rawLbl;
+                                    var safeLbl = shortLbl.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                                    var cColor = (mInfo && mInfo.primaryColor) ? mInfo.primaryColor : '#d32f2f';
+                                    var cTag = (mInfo && mInfo.labelTag) ? mInfo.labelTag : '';
+                                    var inActivePhenom = Boolean(activePhenom && GexfJS.params && ((GexfJS.params.activeNodes && GexfJS.params.activeNodes[nid]) || (GexfJS.params.anchorNodes && GexfJS.params.anchorNodes[nid])));
+                                    var extraBorder = inActivePhenom ? 'box-shadow:0 0 0 2px #d500f9;' : '';
+                                    var chipTitle = (rawLbl + ' [' + cTag + ']' + (inActivePhenom ? ' (Co-localized in active Graph Annotation!)' : '') + ' — Click to center & inspect node, or use Next/Prev above to step by locus').replace(/"/g, '&quot;');
+                                    html += '<a href="javascript:void(0)" onclick="window.inspectNodeFromLocus(' + nEntry.nodeIndex + '); return false;" style="display:inline-block; margin:2px 3px 2px 0; padding:1px 6px; background:#fff; border:1.5px solid ' + cColor + '; ' + extraBorder + ' border-radius:10px; color:' + cColor + '; font-weight:bold; text-decoration:none; font-size:0.86em;" title="' + chipTitle + '">&#9670; ' + safeLbl + (cTag ? ' <span style="opacity:0.85;">[' + cTag + ']</span>' : '') + '</a>';
+                                });
+                                if (sortedGlobalNids.length > maxGlobalChips) {
+                                    html += '<span style="font-size:0.84em; color:#777;"> +' + (sortedGlobalNids.length - maxGlobalChips) + ' more (use Stepper above)</span>';
+                                }
+                                html += '</div>';
+                            }
+                        }
+                        html += '</div>';
+                    }
                 }
                 html += '</div>';
             }
@@ -4451,9 +5206,10 @@ var loadGexfDependencies = function(callback) {
             var countRearrangementJunctions = (typeof s.rearrangement_junctions !== 'undefined')
                 ? s.rearrangement_junctions
                 : Object.keys(this.getPhenomenonData('rearrangement_junctions').rawEdges || {}).length;
-            var countTranslocationBridges = (typeof s.translocation_bridges !== 'undefined')
-                ? s.translocation_bridges
-                : this.getPhenomenonData('translocation_bridges').loci.length;
+            var unifiedTransBridgeLoci = this.getPhenomenonData('translocation_bridges').loci.length;
+            var countTranslocationBridges = unifiedTransBridgeLoci > 0
+                ? unifiedTransBridgeLoci
+                : (s.translocation_bridges || 0);
             var countInversions = s.inverted_blocks || s.inversions || 0;
             var countBreaks = s.assembly_breaks || s.scaffolds || 0;
 
@@ -4566,7 +5322,7 @@ var loadGexfDependencies = function(callback) {
             html += '<summary style="cursor:pointer; font-weight:bold; font-size:0.95em; color:#1f3a52; background:#f2f6fa; padding:6px 8px; border-radius:4px; outline:none; display:flex; align-items:center; justify-content:space-between;">';
             html += '<span><i class="fa icon-sitemap" style="color:#6a1b9a; margin-right:4px;"></i> Graph Annotations' + activePhenomBadge + '</span>';
             if (activePhenom) {
-                html += '<a href="javascript:void(0)" onclick="window.displayNode(-1); return false;" style="font-size:0.8em; color:#a94442; font-weight:bold; text-decoration:none; margin-left:6px;" title="Clear active Graph Annotation">Clear &#10006;</a>';
+                html += '<a href="javascript:void(0)" onclick="window.clearActivePhenomenon(event); return false;" style="font-size:0.8em; color:#a94442; font-weight:bold; text-decoration:none; margin-left:6px;" title="Clear active Graph Annotation">Clear &#10006;</a>';
             }
             html += '</summary>';
             html += '<div style="padding:6px 8px;">';
@@ -4614,14 +5370,16 @@ var loadGexfDependencies = function(callback) {
                 var activeMeta = phenomenaMeta[activePhenom];
                 var loci = (window.GexfJS && GexfJS.params && GexfJS.params.phenomenonLoci) ? GexfJS.params.phenomenonLoci : [];
                 var activeLocusIdx = (window.GexfJS && GexfJS.params && typeof GexfJS.params.activeLocusIndex === 'number') ? GexfJS.params.activeLocusIndex : -1;
-                var filterMode = (window.GexfJS && GexfJS.params && GexfJS.params.locusFilterMode) ? GexfJS.params.locusFilterMode : 'locus';
+                var filterMode = (window.GexfJS && GexfJS.params && (GexfJS.params.phenomFilterMode || GexfJS.params.locusFilterMode))
+                    ? (GexfJS.params.phenomFilterMode || GexfJS.params.locusFilterMode)
+                    : 'locus';
                 var hasDashed = (activePhenom === 'breaks' || activePhenom === 'rearrangements' || activePhenom === 'rearrangement_junctions' || activePhenom === 'translocation_bridges' || activePhenom === 'inversions');
                 var self = this;
 
                 html += '<div style="margin-bottom:6px; padding:8px; background:#fcf4ff; border:1px solid #d580ff; border-radius:5px; font-size:0.83em; line-height:1.35; color:#333;">';
                 html += '<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">';
                 html += '<b style="color:#6a1b9a;"><i class="fa icon-eye"></i> Viewing: ' + activeMeta.label + '</b>';
-                html += '<a href="javascript:void(0)" onclick="window.displayNode(-1); return false;" style="color:#a94442; font-weight:bold; text-decoration:none; font-size:0.9em;" title="Clear active phenomenon highlight">Clear &#10006;</a>';
+                html += '<a href="javascript:void(0)" onclick="window.clearActivePhenomenon(event); return false;" style="color:#a94442; font-weight:bold; text-decoration:none; font-size:0.9em;" title="Clear active phenomenon highlight">Clear &#10006;</a>';
                 html += '</div>';
 
                 // Visual Role Legend (3 Distinct Roles: Focal Event [Magenta], Reference Path [Ocean Blue], Flanking Anchor [Emerald Ring])
@@ -4932,7 +5690,7 @@ var loadGexfDependencies = function(callback) {
             html += '</h4>';
 
             // 2. Single scrollable container (with dynamic opacity applied)
-            html += '<div style="max-height: 200px; overflow-y: auto; border: 1px solid #ccc; padding: 5px; font-size: 0.9em; background-color: #fafafa; margin-bottom: 15px; transition: opacity 0.2s; opacity: ' + listOpacity + ';">';
+            html += '<div id="gexf-pinned-manifest-scroll" style="max-height: 200px; overflow-y: auto; border: 1px solid #ccc; padding: 5px; font-size: 0.9em; background-color: #fafafa; margin-bottom: 15px; transition: opacity 0.2s; opacity: ' + listOpacity + ';">';
 
             if (pins && Object.keys(pins).length > 0) {
                 // We have pins, draw the list
@@ -4968,7 +5726,7 @@ var loadGexfDependencies = function(callback) {
                 }
                 html += '</div>';
                 html += '<div style="font-size:0.78em; color:#666; margin-bottom:5px;">Auto-pinned by block color; click a block to highlight or its eye icon to filter</div>';
-                html += '<div style="max-height: 250px; overflow-y: auto; border: 1px solid #ccc; padding: 5px; font-size: 0.9em; background-color: #fafafa; margin-bottom: 15px;">';
+                html += '<div id="gexf-block-manifest-scroll" style="max-height: 250px; overflow-y: auto; border: 1px solid #ccc; padding: 5px; font-size: 0.9em; background-color: #fafafa; margin-bottom: 15px;">';
                 html += '<ul style="margin:0; padding-left:4px; list-style-type: none;">';
                 
                 s['block_manifest'].forEach(function(blockName) {
@@ -5012,6 +5770,10 @@ var loadGexfDependencies = function(callback) {
                 var filterActive = filterCount > 0;
                 this.expandedGenomes = this.expandedGenomes || {};
 
+                var activePathKeyNow = (window.GexfJS && GexfJS.params && GexfJS.params.path_active && this._activeHighlightedPathKey)
+                    ? this._activeHighlightedPathKey
+                    : null;
+
                 html += '<div style="display:flex; align-items:center; justify-content:space-between; margin-bottom:5px;">';
                 html += '<h4 style="margin:0;">Genome Manifest' + loaderHtml + '</h4>';
                 if (filterActive) {
@@ -5020,7 +5782,7 @@ var loadGexfDependencies = function(callback) {
                     html += '<span style="font-size:0.78em; color:#777;" title="Click an eye icon next to any genome or contig to isolate it in the graph"><i class="fa icon-eye"></i> click eye to filter</span>';
                 }
                 html += '</div>';
-                html += '<div style="max-height: 350px; overflow-y: auto; border: 1px solid #ccc; padding: 5px; font-size: 0.9em; background-color: #fafafa; margin-bottom: 15px;">';
+                html += '<div id="gexf-genome-manifest-scroll" style="max-height: 350px; overflow-y: auto; border: 1px solid #ccc; padding: 5px; font-size: 0.9em; background-color: #fafafa; margin-bottom: 15px;">';
                 
                 Object.keys(s.contig_map).forEach(lang.hitch(this, function(genomeId) {
                     var contigs = s.contig_map[genomeId];
@@ -5028,6 +5790,7 @@ var loadGexfDependencies = function(callback) {
                     var safeGenomeName = displayGenomeName.replace(/'/g, "&apos;");
 
                     var isGenomeActive = Boolean(activeGenomes[genomeId]);
+                    var isGenomePathHl = (activePathKeyNow === (genomeAttrId + '|' + genomeId));
                     var hasActiveChildContig = contigs.some(function(cid) { return Boolean(activeContigs[cid]); });
                     var gEyeClass = (filterActive && !isGenomeActive) ? 'fa icon-eye-slash' : 'fa icon-eye';
                     var gEyeStyle = isGenomeActive
@@ -5042,11 +5805,17 @@ var loadGexfDependencies = function(callback) {
                             : 'Isolate this genome in the graph (hide unselected genomes)');
                     var rowOpacity = (filterActive && !isGenomeActive && !hasActiveChildContig) ? '0.6' : '1.0';
                     var openAttr = this.expandedGenomes[genomeId] ? ' open' : '';
+                    var gHlStyle = isGenomePathHl
+                        ? 'background:#fdf0ff; color:#6a1b9a; border:1px solid #d580ff; border-radius:4px; padding:0px 5px; font-weight:bold; text-decoration:none;'
+                        : '';
+                    var gHlTitle = isGenomePathHl
+                        ? 'Genome path highlighted on graph — click again to turn off'
+                        : 'Click to highlight Genome Path on graph (click again to turn off)';
                     
                     html += '<details' + openAttr + ' ontoggle="window.onGenomeDetailsToggle(\'' + genomeId + '\', this.open)" style="margin-bottom: 4px; opacity:' + rowOpacity + ';">';
                     html += '<summary style="cursor:pointer; outline:none; font-weight:bold;">';
                     html += '<i class="' + gEyeClass + '" style="' + gEyeStyle + '" onclick="window.toggleGenomeFilter(\'' + genomeId + '\', event); return false;" title="' + gEyeTitle + '"></i>';
-                    html += '<a href="javascript:void(0)" onclick="window.doHighlightPath(undefined, \'' + genomeId + '\', \'' + genomeAttrId + '\', \'Genome: ' + safeGenomeName + '\'); return false;" title="Highlight Genome Path">' + displayGenomeName + '</a>';
+                    html += '<a href="javascript:void(0)" style="' + gHlStyle + '" onclick="window.doHighlightPath(undefined, \'' + genomeId + '\', \'' + genomeAttrId + '\', \'Genome: ' + safeGenomeName + '\', event); return false;" title="' + gHlTitle + '">' + displayGenomeName + (isGenomePathHl ? ' &#10003;' : '') + '</a>';
                     html += ' <span style="font-weight:normal; color:#666;">(' + contigs.length + ' contigs)</span>';
                     html += '</summary>';
                     
@@ -5055,6 +5824,7 @@ var loadGexfDependencies = function(callback) {
                         var seqDesc = (this.sequenceNameMap && this.sequenceNameMap[contigId]) ? this.sequenceNameMap[contigId] : '';
                         var safeContigName = contigId.replace(/'/g, "&apos;");
                         var isContigActive = Boolean(activeContigs[contigId]);
+                        var isContigPathHl = (activePathKeyNow === (sequenceAttrId + '|' + contigId));
                         var cEyeClass = (filterActive && !isContigActive && !isGenomeActive) ? 'fa icon-eye-slash' : 'fa icon-eye';
                         var cEyeStyle = isContigActive
                             ? 'cursor:pointer; margin-right:5px; color:#1f77b4; background:#dbeeff; padding:1px 3px; border-radius:3px; border:1px solid #90caf9;'
@@ -5065,10 +5835,16 @@ var loadGexfDependencies = function(callback) {
                             ? 'Contig is visible in graph filter (click to remove)'
                             : 'Isolate/Add this contig in the graph filter';
                         var descSpan = seqDesc ? ' <span style="color:#666; font-size:0.88em;" title="' + seqDesc.replace(/"/g, '&quot;') + '">&mdash; ' + seqDesc + '</span>' : '';
+                        var cHlStyle = isContigPathHl
+                            ? 'background:#fdf0ff; color:#6a1b9a; border:1px solid #d580ff; border-radius:4px; padding:0px 5px; font-weight:bold; text-decoration:none;'
+                            : '';
+                        var cHlTitle = isContigPathHl
+                            ? ('Replicon path highlighted on graph — click again to turn off' + (seqDesc ? ': ' + seqDesc.replace(/"/g, '&quot;') : ''))
+                            : ('Click to highlight Contig Path (click again to turn off)' + (seqDesc ? ': ' + seqDesc.replace(/"/g, '&quot;') : ''));
                         
                         html += '<li style="margin-bottom:2px;">';
                         html += '<i class="' + cEyeClass + '" style="' + cEyeStyle + '" onclick="window.toggleContigFilter(\'' + contigId + '\', event); return false;" title="' + cEyeTitle + '"></i>';
-                        html += '<a href="javascript:void(0)" onclick="window.doHighlightPath(undefined, \'' + contigId + '\', \'' + sequenceAttrId + '\', \'Contig: ' + safeContigName + '\'); return false;" title="Highlight Contig Path' + (seqDesc ? ': ' + seqDesc.replace(/"/g, '&quot;') : '') + '">' + contigId + '</a>' + descSpan;
+                        html += '<a href="javascript:void(0)" style="' + cHlStyle + '" onclick="window.doHighlightPath(undefined, \'' + contigId + '\', \'' + sequenceAttrId + '\', \'Contig: ' + safeContigName + '\', event); return false;" title="' + cHlTitle + '">' + contigId + (isContigPathHl ? ' &#10003;' : '') + '</a>' + descSpan;
                         html += '</li>';
                     }));
                     html += '</ul>';
@@ -5080,6 +5856,24 @@ var loadGexfDependencies = function(callback) {
 
             html += '</div>';
             
+            // Snapshot scroll positions of inner manifest lists & outer detail panel containers before replacing innerHTML
+            var rootNode = this.itemDetailPanel.customDisplayNode;
+            var savedInnerScrolls = {};
+            ['gexf-pinned-manifest-scroll', 'gexf-block-manifest-scroll', 'gexf-genome-manifest-scroll'].forEach(function(boxId) {
+                var el = rootNode.querySelector('#' + boxId);
+                if (el && el.scrollTop > 0) {
+                    savedInnerScrolls[boxId] = el.scrollTop;
+                }
+            });
+            var savedAncestorScrolls = [];
+            var anc = rootNode;
+            while (anc && anc !== document.body) {
+                if (anc.scrollTop > 0) {
+                    savedAncestorScrolls.push({ el: anc, top: anc.scrollTop });
+                }
+                anc = anc.parentNode;
+            }
+
             // Clear current selection state to reset action bar (unless a tree clade path highlight is active)
             if (window.GexfJS && GexfJS.params && GexfJS.params.path_active && Array.isArray(this._activeTreeCladeGenomes) && this._activeTreeCladeGenomes.length > 0) {
                 this.containerType = "genome_data";
@@ -5101,6 +5895,21 @@ var loadGexfDependencies = function(callback) {
             }
             this.itemDetailPanel.set('selection',[]);
             this.itemDetailPanel.customDisplayNode.innerHTML = html;
+
+            // Restore scroll positions immediately so Genome Manifest, Syntenic Blocks, and Summary panel never jump back to top
+            var restoreSummaryScrolls = function() {
+                Object.keys(savedInnerScrolls).forEach(function(boxId) {
+                    var newEl = rootNode.querySelector('#' + boxId);
+                    if (newEl) newEl.scrollTop = savedInnerScrolls[boxId];
+                });
+                savedAncestorScrolls.forEach(function(item) {
+                    if (item.el) item.el.scrollTop = item.top;
+                });
+            };
+            restoreSummaryScrolls();
+            if (window.requestAnimationFrame) {
+                window.requestAnimationFrame(restoreSummaryScrolls);
+            }
             this.syncGraphStateToTree();
         },
         
@@ -5124,12 +5933,26 @@ var loadGexfDependencies = function(callback) {
             }
 
             // --- 2. CREATE SPECIAL HIGHLIGHT FUNCTION ---
+            window.clearActivePhenomenon = lang.hitch(this, function(evt) {
+                if (evt && evt.stopPropagation) evt.stopPropagation();
+                if (evt && evt.preventDefault) evt.preventDefault();
+                if (!window.GexfJS || !GexfJS.params) return;
+                GexfJS.params.activePhenomenon = null;
+                GexfJS.params.activeLocusIndex = -1;
+                GexfJS.params.phenomenonLoci = [];
+                GexfJS.params.allPhenomDashedEdges = {};
+                GexfJS.params.locusSpotlightContigs = {};
+                this.savedPhenomenonContext = null;
+                this.applyPhenomenonLocusState(false);
+                this.showDefaultSummary();
+            });
+
             window.highlightSpecial = lang.hitch(this, function(type, targetValue) {
                 if (!window.GexfJS || !GexfJS.params) return;
                 
-                // Toggle off if the user clicks the already-active phenomenon pill
+                // Toggle off if the user clicks the already-active phenomenon pill (preserving any active Specialty Genes & Specialty Locus view)
                 if (!targetValue && GexfJS.params.activePhenomenon === type) {
-                    window.displayNode(-1);
+                    window.clearActivePhenomenon();
                     return;
                 }
 
@@ -5138,6 +5961,7 @@ var loadGexfDependencies = function(callback) {
                     'alt_paths': 'Accessory Islands & Indels (Alt Paths)',
                     'tandem_repeats': 'Local / Tandem CNVs',
                     'fragmented_paralogs': 'Fragmented Localized Repeats (Fragmented CNV)',
+                    'remote_cnv': 'Remote CNV Clusters',
                     'rearrangements': 'Synteny Breakpoints (Anchor Collisions)',
                     'rearrangement_junctions': 'Rearrangement Junctions (Jump Edges)',
                     'translocation_bridges': 'Translocation & Replicon Bridges',
@@ -5151,12 +5975,16 @@ var loadGexfDependencies = function(callback) {
                 GexfJS.params.activeLocusIndex = -1;
                 GexfJS.params.phenomenonLoci = [];
                 GexfJS.params.allPhenomDashedEdges = {};
+                // Hand single-locus canvas focus over to global view so all loci of the newly selected Graph Annotation are visible (while Specialty Gene rings stay lit)
+                GexfJS.params.activeSpecialtyLocusIndex = -1;
+                GexfJS.params.specialtySpotlightContigs = {};
                 this.savedPhenomenonContext = null;
                 
                 // Deep clear of ALL highlight states
                 GexfJS.params.activeEdges = {};
                 GexfJS.params.referenceEdges = {};
                 GexfJS.params.locusContigFilter = {};
+                GexfJS.params.focusedLocusNodes = {};
                 GexfJS.params.locusSpotlightContigs = {};
                 GexfJS.params.locusSpotlightActive = false;
                 GexfJS.params.locusNodeSpotlight = {};
@@ -5170,6 +5998,8 @@ var loadGexfDependencies = function(callback) {
                 GexfJS.params.cnvNodeBadges = {};
                 GexfJS.params.dashedEdges = {};
                 GexfJS.params.focusLocusActive = false;
+                GexfJS.params.specialtyLocusVisitActive = false;
+                this._activeHighlightedPathKey = null;
                 
                 var hlColor = GexfJS.params.highlightColorOverride || '#d500f9';
                 this.rebuildPinnedElements();
@@ -5228,6 +6058,11 @@ var loadGexfDependencies = function(callback) {
                 var idx = parseInt(locusIdx, 10);
                 if (isNaN(idx)) idx = -1;
                 var baseType = GexfJS.params.activePhenomenon;
+                // Hand single-locus camera & canvas filter focus over from Specialty Stepper (while keeping all Specialty Gene outer rings lit)
+                if (idx >= 0 && typeof GexfJS.params.activeSpecialtyLocusIndex === 'number' && GexfJS.params.activeSpecialtyLocusIndex >= 0) {
+                    GexfJS.params.activeSpecialtyLocusIndex = -1;
+                    GexfJS.params.specialtySpotlightContigs = {};
+                }
                 if (GexfJS.params.activeLocusIndex !== idx) {
                     if (idx >= 0 && GexfJS.params.phenomenonLoci && GexfJS.params.phenomenonLoci[idx]) {
                         GexfJS.params.locusSpotlightContigs = this.getDefaultLocusSpotlightContigs(GexfJS.params.phenomenonLoci[idx], baseType);
@@ -5282,6 +6117,7 @@ var loadGexfDependencies = function(callback) {
 
             window.setLocusFilterMode = lang.hitch(this, function(mode) {
                 if (!window.GexfJS || !GexfJS.params) return;
+                GexfJS.params.phenomFilterMode = mode || 'locus';
                 GexfJS.params.locusFilterMode = mode || 'locus';
                 this.applyPhenomenonLocusState(false);
                 this.showDefaultSummary();
@@ -5390,14 +6226,33 @@ var loadGexfDependencies = function(callback) {
                 }
                 var ctx = this.savedPhenomenonContext;
                 this.savedPhenomenonContext = null;
-                GexfJS.params.activePhenomenon = null; // Ensure highlightSpecial doesn't toggle off
-                window.highlightSpecial(ctx.type);
-                if (typeof ctx.locusIndex === 'number' && ctx.locusIndex >= 0) {
+                this.multiSelectedNodeIndices = [];
+                this.selection = [];
+                if (this.selectionActionBar) {
+                    this.selectionActionBar.set("selection", []);
+                }
+                if (ctx.type) {
+                    GexfJS.params.activePhenomenon = null; // Ensure highlightSpecial doesn't toggle off
+                    window.highlightSpecial(ctx.type);
+                } else {
+                    GexfJS.params.currentNode = -1;
+                    GexfJS.params.activeNode = -1;
+                }
+                if (ctx.isSpecialtyFocus && typeof ctx.specialtyLocusIndex === 'number' && ctx.specialtyLocusIndex >= 0) {
+                    if (ctx.specialtySpotlightContigs) {
+                        GexfJS.params.activeSpecialtyLocusIndex = ctx.specialtyLocusIndex;
+                        GexfJS.params.specialtySpotlightContigs = jQuery.extend({}, ctx.specialtySpotlightContigs);
+                    }
+                    window.selectSpecialtyLocus(ctx.specialtyLocusIndex);
+                } else if (ctx.type && typeof ctx.locusIndex === 'number' && ctx.locusIndex >= 0) {
                     if (ctx.spotlightContigs) {
                         GexfJS.params.activeLocusIndex = ctx.locusIndex;
                         GexfJS.params.locusSpotlightContigs = jQuery.extend({}, ctx.spotlightContigs);
                     }
                     window.selectPhenomenonLocus(ctx.locusIndex);
+                } else {
+                    this.applyPhenomenonLocusState(false);
+                    this.showDefaultSummary();
                 }
             });
 
@@ -5424,7 +6279,9 @@ var loadGexfDependencies = function(callback) {
                         GexfJS.params.activeEdges = {};
                         GexfJS.params.referenceEdges = {};
                         GexfJS.params.locusContigFilter = {};
+                        GexfJS.params.focusedLocusNodes = {};
                         GexfJS.params.locusSpotlightContigs = {};
+                        GexfJS.params.specialtySpotlightContigs = {};
                         GexfJS.params.locusSpotlightActive = false;
                         GexfJS.params.locusNodeSpotlight = {};
                         GexfJS.params.locusEdgeSpotlight = {};
@@ -5433,10 +6290,13 @@ var loadGexfDependencies = function(callback) {
                         GexfJS.params.cnvNodeBadges = {};
                         GexfJS.params.dashedEdges = {};
                         GexfJS.params.focusLocusActive = false;
+                        GexfJS.params.specialtyLocusVisitActive = false;
                         GexfJS.params.path_active = false;
+                        this._activeHighlightedPathKey = null;
                         GexfJS.params.activePhenomenon = null;
                         GexfJS.params.activeLocusIndex = -1;
                         GexfJS.params.phenomenonLoci = [];
+                        GexfJS.params.activeSpecialtyLocusIndex = -1;
                         
                         // CRITICAL: Wipe temporary pins and restore only persistent user pins
                         this.rebuildPinnedElements(); 
@@ -5450,22 +6310,33 @@ var loadGexfDependencies = function(callback) {
 
                 this.multiSelectedNodeIndices = [nodeIndex];
                 
-                // Save active phenomenon & locus context so the user can return to their exact locus after inspecting a gene
-                if (GexfJS.params.activePhenomenon) {
+                // Save active phenomenon &/or focused specialty locus context so the user can return to their exact locus after inspecting a gene
+                var hasFocusedSpecLocus = (typeof GexfJS.params.activeSpecialtyLocusIndex === 'number' && GexfJS.params.activeSpecialtyLocusIndex >= 0);
+                if (GexfJS.params.activePhenomenon || hasFocusedSpecLocus) {
                     this.savedPhenomenonContext = {
-                        type: GexfJS.params.activePhenomenon,
+                        type: GexfJS.params.activePhenomenon || null,
                         locusIndex: (typeof GexfJS.params.activeLocusIndex === 'number') ? GexfJS.params.activeLocusIndex : -1,
-                        highlightName: GexfJS.params.currentHighlightName,
-                        spotlightContigs: jQuery.extend({}, GexfJS.params.locusSpotlightContigs || {})
+                        highlightName: hasFocusedSpecLocus
+                            ? ('Specialty Genes (Locus #' + (GexfJS.params.activeSpecialtyLocusIndex + 1) + ')')
+                            : GexfJS.params.currentHighlightName,
+                        spotlightContigs: jQuery.extend({}, GexfJS.params.locusSpotlightContigs || {}),
+                        isSpecialtyFocus: hasFocusedSpecLocus,
+                        specialtyLocusIndex: hasFocusedSpecLocus ? GexfJS.params.activeSpecialtyLocusIndex : -1,
+                        specialtySpotlightContigs: jQuery.extend({}, GexfJS.params.specialtySpotlightContigs || {})
                     };
                 }
 
                 GexfJS.params.activePhenomenon = null;
+                GexfJS.params.activeSpecialtyLocusIndex = -1;
                 GexfJS.params.focusLocusActive = false;
+                GexfJS.params.specialtyLocusVisitActive = false;
+                this._activeHighlightedPathKey = null;
+                GexfJS.params.focusedLocusNodes = {};
                 GexfJS.params.cnvNodeBadges = {};
                 GexfJS.params.referenceEdges = {};
                 GexfJS.params.locusContigFilter = {};
                 GexfJS.params.locusSpotlightContigs = {};
+                GexfJS.params.specialtySpotlightContigs = {};
                 GexfJS.params.locusSpotlightActive = false;
                 GexfJS.params.locusNodeSpotlight = {};
                 GexfJS.params.locusEdgeSpotlight = {};
@@ -5634,12 +6505,17 @@ var loadGexfDependencies = function(callback) {
             GexfJS.params.dashedEdges = {};
             GexfJS.params.referenceEdges = {};
             GexfJS.params.locusContigFilter = {};
+            GexfJS.params.focusedLocusNodes = {};
             GexfJS.params.locusSpotlightContigs = {};
             GexfJS.params.locusSpotlightActive = false;
             GexfJS.params.locusNodeSpotlight = {};
             GexfJS.params.locusEdgeSpotlight = {};
             if (!GexfJS.params.locusFilterMode) GexfJS.params.locusFilterMode = 'locus';
+            if (!GexfJS.params.phenomFilterMode) GexfJS.params.phenomFilterMode = GexfJS.params.locusFilterMode;
+            if (!GexfJS.params.specialtyFilterMode) GexfJS.params.specialtyFilterMode = 'locus';
             GexfJS.params.focusLocusActive = false;
+            GexfJS.params.specialtyLocusVisitActive = false;
+            this._activeHighlightedPathKey = null;
             GexfJS.params.boxSelectMode = false;
             this.savedPhenomenonContext = null;
             if (typeof GexfJS.params.muteDefaultColors === 'undefined') GexfJS.params.muteDefaultColors = false; 
@@ -5648,10 +6524,14 @@ var loadGexfDependencies = function(callback) {
             GexfJS.params.activeBlockFilter = {};
             GexfJS.params.activeSpecialtyCategories = {};
             GexfJS.params.specialtyNodeMarkers = {};
+            GexfJS.params.specialtyLoci = [];
+            GexfJS.params.activeSpecialtyLocusIndex = -1;
+            GexfJS.params.specialtySpotlightContigs = {};
             if (typeof GexfJS.params.specialtyFadeActive === 'undefined') GexfJS.params.specialtyFadeActive = true;
             this.expandedGenomes = {};
             this.guideExpanded = false;
             this.specialtySectionExpanded = false;
+            this.specialtyCardCollapsed = false;
             this.graphAnnotationsExpanded = false;
 
             // Preserve <details> open state for Specialty Genes, Graph Annotations, Guide, and Genome Manifest across re-renders
@@ -5669,7 +6549,7 @@ var loadGexfDependencies = function(callback) {
                 this.expandedGenomes[genomeId] = Boolean(isOpen);
             });
 
-            // Specialty Gene Marker Toggles (Orthogonal Outer Ring + Diamond Badge)
+            // Specialty Gene Marker Toggles & Collapsible In-Section Specialty Locus Explorer Callbacks
             window.toggleSpecialtyCategory = lang.hitch(this, function(propName, evt) {
                 if (evt && evt.stopPropagation) evt.stopPropagation();
                 if (evt && evt.preventDefault) evt.preventDefault();
@@ -5685,12 +6565,136 @@ var loadGexfDependencies = function(callback) {
                     GexfJS.params.currentNode === -1 &&
                     (!Array.isArray(this.multiSelectedNodeIndices) || this.multiSelectedNodeIndices.length === 0)
                 );
-                if (isSummaryView && this.itemDetailPanel && this.itemDetailPanel.customDisplayNode) {
-                    this.showDefaultSummary();
+                if (isSummaryView) {
+                    this.applyPhenomenonLocusState(false);
+                    if (this.itemDetailPanel && this.itemDetailPanel.customDisplayNode) {
+                        this.showDefaultSummary();
+                    }
                 } else if (GexfJS.params.currentNode !== -1 && GexfJS.graph && GexfJS.graph.nodeList[GexfJS.params.currentNode]) {
                     var curN = GexfJS.graph.nodeList[GexfJS.params.currentNode];
                     this.updateSelection(this.selection, curN.featureMap, curN, false, false);
                 }
+            });
+
+            window.selectAllPresentSpecialtyCategories = lang.hitch(this, function(evt) {
+                if (evt && evt.stopPropagation) evt.stopPropagation();
+                if (evt && evt.preventDefault) evt.preventDefault();
+                if (!window.GexfJS || !GexfJS.params || !this.specialtyGeneData || !this.specialtyGeneData.byCategory) return;
+                if (!GexfJS.params.activeSpecialtyCategories) GexfJS.params.activeSpecialtyCategories = {};
+                var byCat = this.specialtyGeneData.byCategory;
+                Object.keys(byCat).forEach(function(prop) {
+                    if (byCat[prop] && byCat[prop].nodes && Object.keys(byCat[prop].nodes).length > 0) {
+                        GexfJS.params.activeSpecialtyCategories[prop] = true;
+                    }
+                });
+                this.rebuildSpecialtyNodeMarkers();
+                this.applyPhenomenonLocusState(false);
+                this.showDefaultSummary();
+            });
+
+            window.toggleSpecialtyCardCollapse = lang.hitch(this, function(evt) {
+                if (evt && evt.stopPropagation) evt.stopPropagation();
+                if (evt && evt.preventDefault) evt.preventDefault();
+                this.specialtyCardCollapsed = !this.specialtyCardCollapsed;
+                this.showDefaultSummary();
+            });
+
+            window.selectSpecialtyLocus = lang.hitch(this, function(locusIdx) {
+                if (!window.GexfJS || !GexfJS.params) return;
+                var idx = parseInt(locusIdx, 10);
+                if (isNaN(idx)) idx = -1;
+                var sLoci = GexfJS.params.specialtyLoci || [];
+                if (idx >= sLoci.length) idx = -1;
+
+                // Hand single-locus camera & canvas filter focus over from Graph Annotation Stepper (while keeping Graph Annotation colors active on the graph!)
+                if (idx >= 0 && typeof GexfJS.params.activeLocusIndex === 'number' && GexfJS.params.activeLocusIndex >= 0) {
+                    GexfJS.params.activeLocusIndex = -1;
+                    GexfJS.params.locusSpotlightContigs = {};
+                }
+                if (GexfJS.params.activeSpecialtyLocusIndex !== idx) {
+                    GexfJS.params.specialtySpotlightContigs = {};
+                }
+                GexfJS.params.activeSpecialtyLocusIndex = idx;
+                if (idx >= 0 && sLoci[idx]) {
+                    GexfJS.params.currentHighlightName = 'Specialty Locus #' + (idx + 1) + (sLoci[idx].catBadge ? ' [' + sLoci[idx].catBadge + ']' : '');
+                } else if (!GexfJS.params.activePhenomenon) {
+                    GexfJS.params.currentHighlightName = 'Specialty Genes';
+                }
+                this.applyPhenomenonLocusState(idx >= 0);
+                this.showDefaultSummary();
+            });
+
+            window.stepSpecialtyLocus = lang.hitch(this, function(delta) {
+                if (!window.GexfJS || !GexfJS.params || !Array.isArray(GexfJS.params.specialtyLoci)) return;
+                var sLoci = GexfJS.params.specialtyLoci;
+                if (sLoci.length === 0) return;
+                var cur = (typeof GexfJS.params.activeSpecialtyLocusIndex === 'number') ? GexfJS.params.activeSpecialtyLocusIndex : -1;
+                var nextIdx = (cur === -1)
+                    ? ((delta >= 0) ? 0 : (sLoci.length - 1))
+                    : ((cur + delta + sLoci.length) % sLoci.length);
+                window.selectSpecialtyLocus(nextIdx);
+            });
+
+            window.setSpecialtyFilterMode = lang.hitch(this, function(mode) {
+                if (!window.GexfJS || !GexfJS.params) return;
+                GexfJS.params.specialtyFilterMode = mode || 'locus';
+                this.applyPhenomenonLocusState(false);
+                this.showDefaultSummary();
+            });
+
+            window.toggleSpecialtyContigSpotlight = lang.hitch(this, function(contigId, role, evt) {
+                if (evt && evt.stopPropagation) evt.stopPropagation();
+                if (!window.GexfJS || !GexfJS.params || !contigId) return;
+                if (!GexfJS.params.specialtySpotlightContigs) GexfJS.params.specialtySpotlightContigs = {};
+                var current = GexfJS.params.specialtySpotlightContigs;
+                var isMulti = evt && (evt.shiftKey || evt.metaKey || evt.ctrlKey);
+                var targetRole = (role === 'reference' || role === 'ref') ? 'reference' : 'event';
+
+                if (current[contigId]) {
+                    delete current[contigId];
+                } else if (isMulti) {
+                    current[contigId] = targetRole;
+                } else {
+                    Object.keys(current).forEach(function(k) {
+                        if (current[k] === targetRole) delete current[k];
+                    });
+                    current[contigId] = targetRole;
+                }
+                this.applyPhenomenonLocusState(false);
+                this.showDefaultSummary();
+            });
+
+            window.toggleSpecialtyGenomeSpotlight = lang.hitch(this, function(contigCsv, role, evt) {
+                if (evt && evt.stopPropagation) evt.stopPropagation();
+                if (!window.GexfJS || !GexfJS.params || !contigCsv) return;
+                var cids = String(contigCsv).split(',').map(function(s) { return s.trim(); }).filter(Boolean);
+                if (cids.length === 0) return;
+                if (!GexfJS.params.specialtySpotlightContigs) GexfJS.params.specialtySpotlightContigs = {};
+                var current = GexfJS.params.specialtySpotlightContigs;
+                var isMulti = evt && (evt.shiftKey || evt.metaKey || evt.ctrlKey);
+                var targetRole = (role === 'reference' || role === 'ref') ? 'reference' : 'event';
+                var allAlreadyActive = cids.every(function(c) { return Boolean(current[c]); });
+
+                if (allAlreadyActive) {
+                    cids.forEach(function(c) { delete current[c]; });
+                } else if (isMulti) {
+                    cids.forEach(function(c) { current[c] = targetRole; });
+                } else {
+                    Object.keys(current).forEach(function(k) {
+                        if (current[k] === targetRole) delete current[k];
+                    });
+                    cids.forEach(function(c) { current[c] = targetRole; });
+                }
+                this.applyPhenomenonLocusState(false);
+                this.showDefaultSummary();
+            });
+
+            window.clearSpecialtyContigSpotlight = lang.hitch(this, function(evt) {
+                if (evt && evt.stopPropagation) evt.stopPropagation();
+                if (!window.GexfJS || !GexfJS.params) return;
+                GexfJS.params.specialtySpotlightContigs = {};
+                this.applyPhenomenonLocusState(false);
+                this.showDefaultSummary();
             });
 
             window.clearSpecialtyMarkers = lang.hitch(this, function(evt) {
@@ -5699,6 +6703,7 @@ var loadGexfDependencies = function(callback) {
                 if (!window.GexfJS || !GexfJS.params) return;
                 GexfJS.params.activeSpecialtyCategories = {};
                 this.rebuildSpecialtyNodeMarkers();
+                this.applyPhenomenonLocusState(false);
                 this.showDefaultSummary();
             });
 
@@ -5840,22 +6845,72 @@ var loadGexfDependencies = function(callback) {
                 }
             });
 
-            // Global wrapper for displayPath that captures the Name and preserves Node Details view
-            window.doHighlightPath = lang.hitch(this, function(eid, pstr, pattr, name) {
-                if (window.GexfJS) {
-                    GexfJS.params.currentHighlightName = name || pstr;
-                    GexfJS.params.activePhenomenon = null;
-                }
-                if (window.displayPath) window.displayPath(eid, pstr, pattr);
-                if (window.GexfJS && GexfJS.oldParams) {
-                    delete GexfJS.oldParams.zoomLevel;
-                }
+            // Global wrapper for displayPath that captures the Name, supports clean 2nd-click toggle OFF, and preserves Node Details & Manifest scroll state
+            window.doHighlightPath = lang.hitch(this, function(eid, pstr, pattr, name, evt) {
+                if (evt && evt.stopPropagation) evt.stopPropagation();
+                if (evt && evt.preventDefault) evt.preventDefault();
+
+                var pathKey = (typeof pstr !== 'undefined' && pstr !== null)
+                    ? (String(pattr || '') + '|' + String(pstr))
+                    : ('eid|' + String(eid || ''));
+                var isTogglingOff = Boolean(
+                    window.GexfJS &&
+                    GexfJS.params &&
+                    GexfJS.params.path_active &&
+                    this._activeHighlightedPathKey === pathKey
+                );
+
                 var isSummaryView = Boolean(
                     window.GexfJS &&
                     GexfJS.params &&
                     GexfJS.params.currentNode === -1 &&
                     (!Array.isArray(this.multiSelectedNodeIndices) || this.multiSelectedNodeIndices.length === 0)
                 );
+
+                if (isTogglingOff) {
+                    this._activeHighlightedPathKey = null;
+                    if (!isSummaryView) {
+                        window.clearNodePathHighlight();
+                        return;
+                    }
+                    GexfJS.params.activeEdges = {};
+                    GexfJS.params.activeNodes = {};
+                    GexfJS.params.path_active = false;
+                    GexfJS.params.currentHighlightName = "Selection";
+                    this.rebuildPinnedElements();
+                    if (GexfJS.oldParams) delete GexfJS.oldParams.zoomLevel;
+                    if (this.itemDetailPanel && this.itemDetailPanel.customDisplayNode) {
+                        this.showDefaultSummary();
+                    }
+                    return;
+                }
+
+                this._activeHighlightedPathKey = pathKey;
+                if (window.GexfJS && GexfJS.params) {
+                    GexfJS.params.currentHighlightName = name || pstr;
+                    // Clear any leftover locus/block anchor rings or temporary pins so only nodes on the selected sequence path stay highlighted
+                    GexfJS.params.anchorNodes = {};
+                    GexfJS.params.referenceEdges = {};
+                    GexfJS.params.dashedEdges = {};
+                    GexfJS.params.cnvNodeBadges = {};
+                    GexfJS.params.locusSpotlightActive = false;
+                    GexfJS.params.locusNodeSpotlight = {};
+                    GexfJS.params.locusEdgeSpotlight = {};
+                    if (isSummaryView) {
+                        GexfJS.params.activePhenomenon = null;
+                        GexfJS.params.activeLocusIndex = -1;
+                        GexfJS.params.activeSpecialtyLocusIndex = -1;
+                        GexfJS.params.focusLocusActive = false;
+                        GexfJS.params.specialtyLocusVisitActive = false;
+                        GexfJS.params.focusedLocusNodes = {};
+                        GexfJS.params.locusContigFilter = {};
+                    }
+                    this.rebuildPinnedElements();
+                }
+                if (window.displayPath) window.displayPath(eid, pstr, pattr);
+                if (window.GexfJS && GexfJS.oldParams) {
+                    delete GexfJS.oldParams.zoomLevel;
+                }
                 if (isSummaryView && this.itemDetailPanel.customDisplayNode) {
                     this.showDefaultSummary();
                 } else {
@@ -5873,6 +6928,7 @@ var loadGexfDependencies = function(callback) {
 
             window.clearNodePathHighlight = lang.hitch(this, function() {
                 if (!window.GexfJS || !GexfJS.params) return;
+                this._activeHighlightedPathKey = null;
                 var barEl = document.getElementById('node-active-highlight-bar');
                 if (barEl) {
                     barEl.style.display = 'none';
@@ -6524,6 +7580,7 @@ var loadGexfDependencies = function(callback) {
                 }
             ];
 
+            var matchedTranslocationBridgeLocus = false;
             phenomConfigs.forEach(lang.hitch(this, function(cfg) {
                 var pData = this.getPhenomenonData(cfg.type);
                 var loci = (pData && pData.loci) ? pData.loci : [];
@@ -6534,6 +7591,9 @@ var loadGexfDependencies = function(callback) {
                     var isAnchor = !isFocal && loc.anchorNodeIds && loc.anchorNodeIds.indexOf(curNodeId) !== -1;
                     if (!isFocal && !isAnchor) return;
                     matchedAnyLocus = true;
+                    if (cfg.type === 'translocation_bridges') {
+                        matchedTranslocationBridgeLocus = true;
+                    }
                     var locNum = loc.index + 1;
 
                     if (cfg.type === 'breaks' && isFocal) {
@@ -6603,7 +7663,7 @@ var loadGexfDependencies = function(callback) {
                     }
                 }
             }
-            if (isRepliconBridgeNode) {
+            if (isRepliconBridgeNode && !matchedTranslocationBridgeLocus) {
                 badges.push(
                     '<a href="javascript:void(0)" onclick="window.highlightSpecial(\'block\', \'Replicon Bridge\'); return false;" ' +
                     'style="' + badgeStyle + ' background:#fff3e0; color:#bf360c; border:1px solid #ffab91;" ' +
@@ -6811,10 +7871,14 @@ var loadGexfDependencies = function(callback) {
             var titleSpinner = isLoading ? ' <i class="fa fa-spinner fa-spin" style="font-size:0.6em; color:#999;" title="Fetching extended annotations..."></i>' : '';
 
             var content = '<div style="padding:10px;">';
-            if (this.savedPhenomenonContext && this.savedPhenomenonContext.type) {
-                var backLabel = this.savedPhenomenonContext.highlightName || 'Phenomenon';
+            if (this.savedPhenomenonContext && (this.savedPhenomenonContext.type || this.savedPhenomenonContext.isSpecialtyFocus)) {
+                var backLabel = this.savedPhenomenonContext.highlightName || 'Locus';
+                var isSpecBack = Boolean(this.savedPhenomenonContext.isSpecialtyFocus);
+                var backStyle = isSpecBack
+                    ? 'display:inline-block; padding:3px 8px; background:#fdecee; border:1px solid #e5989b; border-radius:4px; color:#8e1d24; font-weight:bold; font-size:0.82em; text-decoration:none;'
+                    : 'display:inline-block; padding:3px 8px; background:#f3e5f5; border:1px solid #ce93d8; border-radius:4px; color:#4a148c; font-weight:bold; font-size:0.82em; text-decoration:none;';
                 content += '<div style="margin-bottom:8px; display:flex; align-items:center; justify-content:space-between; gap:4px;">';
-                content += '<a href="javascript:void(0)" onclick="window.restorePhenomenonContext(); return false;" style="display:inline-block; padding:3px 8px; background:#f3e5f5; border:1px solid #ce93d8; border-radius:4px; color:#4a148c; font-weight:bold; font-size:0.82em; text-decoration:none;" title="Return to the active phenomenon &amp; locus stepper">&#9664; Back to ' + backLabel + '</a>';
+                content += '<a href="javascript:void(0)" onclick="window.restorePhenomenonContext(); return false;" style="' + backStyle + '" title="Return to the active locus stepper">&#9664; Back to ' + backLabel + '</a>';
                 content += '<a href="javascript:void(0)" onclick="window.displayNode(-1); return false;" style="font-size:0.8em; color:#666; text-decoration:none;" title="Return to full Graph Summary">Summary</a>';
                 content += '</div>';
             } else {
@@ -7485,7 +8549,27 @@ var loadGexfDependencies = function(callback) {
                 return;
             }
 
-            // 3. BIOLOGICAL PHENOMENON / LOCUS VIEW ACTIVE
+            // 3. FOCUSED SPECIALTY LOCUS OR BIOLOGICAL PHENOMENON / LOCUS VIEW ACTIVE
+            var specLociTree = Array.isArray(params.specialtyLoci) ? params.specialtyLoci : [];
+            var specIdxTree = (typeof params.activeSpecialtyLocusIndex === 'number') ? params.activeSpecialtyLocusIndex : -1;
+            if (specIdxTree >= 0 && specIdxTree < specLociTree.length) {
+                var sLocTree = specLociTree[specIdxTree];
+                var sSpotContigs = params.specialtySpotlightContigs || {};
+                var sSpotGenomes = [];
+                Object.keys(sSpotContigs).forEach(function(cid) {
+                    var g = sLocTree.contigToGenome && sLocTree.contigToGenome[cid];
+                    if (g && sSpotGenomes.indexOf(g) === -1) sSpotGenomes.push(g);
+                });
+                var sEvGenomes = Array.isArray(sLocTree.eventGenomes) ? sLocTree.eventGenomes : Object.keys(sLocTree.eventGenomes || {});
+                var sFocusList = sSpotGenomes.length > 0 ? sSpotGenomes : sEvGenomes;
+                this.phyloTree.set_focus_tips(sFocusList);
+
+                if (statusEl) {
+                    statusEl.innerHTML = '<b>Specialty Locus #' + (specIdxTree + 1) + ':</b> ' + sFocusList.length + ' carrier genome(s)';
+                }
+                return;
+            }
+
             if (params.activePhenomenon && Array.isArray(params.phenomenonLoci)) {
                 var loci = params.phenomenonLoci;
                 var lIdx = (typeof params.activeLocusIndex === 'number') ? params.activeLocusIndex : -1;
@@ -7498,7 +8582,7 @@ var loadGexfDependencies = function(callback) {
                         var g = loc.contigToGenome && loc.contigToGenome[cid];
                         if (g && spotGenomes.indexOf(g) === -1) spotGenomes.push(g);
                     });
-                    var evGenomes = Object.keys(loc.eventGenomes || {});
+                    var evGenomes = Array.isArray(loc.eventGenomes) ? loc.eventGenomes : Object.keys(loc.eventGenomes || {});
                     var focusList = spotGenomes.length > 0 ? spotGenomes : evGenomes;
                     this.phyloTree.set_focus_tips(focusList);
 
@@ -7509,7 +8593,8 @@ var loadGexfDependencies = function(callback) {
                 } else {
                     var phenomGenomes = {};
                     loci.forEach(function(loc) {
-                        Object.keys(loc.eventGenomes || {}).forEach(function(g) { phenomGenomes[g] = true; });
+                        var egArr = Array.isArray(loc.eventGenomes) ? loc.eventGenomes : Object.keys(loc.eventGenomes || {});
+                        egArr.forEach(function(g) { phenomGenomes[g] = true; });
                     });
                     var pFocus = Object.keys(phenomGenomes);
                     this.phyloTree.set_focus_tips(pFocus.length > 0 ? pFocus : null);
@@ -7519,6 +8604,22 @@ var loadGexfDependencies = function(callback) {
                     }
                     return;
                 }
+            }
+
+            // Global Specialty Genes active (with no active phenomenon)
+            if (specLociTree.length > 0) {
+                var allSpecGenomes = {};
+                specLociTree.forEach(function(sl) {
+                    var seg = Array.isArray(sl.eventGenomes) ? sl.eventGenomes : Object.keys(sl.eventGenomes || {});
+                    seg.forEach(function(g) { allSpecGenomes[g] = true; });
+                });
+                var sgFocus = Object.keys(allSpecGenomes);
+                var sgPathFocus = getPathFocusGenomes();
+                this.phyloTree.set_focus_tips(sgPathFocus.length > 0 ? sgPathFocus : (sgFocus.length > 0 ? sgFocus : null));
+                if (statusEl) {
+                    statusEl.innerHTML = '<b>Specialty Genes (' + specLociTree.length + ' loci):</b> ' + sgFocus.length + ' carrier genome(s)';
+                }
+                return;
             }
 
             // 4. DEFAULT SUMMARY VIEW (with optional active genome/contig path or filter focus)

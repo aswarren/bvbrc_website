@@ -37,7 +37,7 @@
     "flatted": "^3.4.2",
     "form-data": "^4.0.6",
     "formidable": "^2.1.2",
-    "gexf-js": "github:aswarren/gexf-js#c3d3ea397edeed88452310dec07a24b852e2768b",
+    "gexf-js": "github:aswarren/gexf-js#6bab8dec513a4aad980f672f7adf00ffd55bb069",
     "helmet": "^7.2.0",
     "html2canvas": "^1.4.1",
     "http-proxy": "^1.18.1",

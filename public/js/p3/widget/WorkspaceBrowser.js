@@ -129,6 +129,8 @@ define([
           path = 'user_guides/services/comprehensive_genome_analysis_service.html#output-results';
         } else if (type == 'GenomeAlignment') {
           path = 'user_guides/services/genome_alignment_service.html#output-results';
+        } else if (type == 'SyntenyGraph') {
+          path = 'quick_references/services/synteny_graph/synteny_graph_service.html#output-results';
         } else if (type == 'MetagenomeBinning') {
           path = 'user_guides/services/metagenomic_binning_service.html#output-results';
         } else if (type == 'MetagenomicReadMapping') {
@@ -727,6 +729,28 @@ define([
           path = sel.path + '.' + sel.name + '/alignment.json';
 
         Topic.publish('/navigate', { href: '/view/GenomeAlignment' + encodePath(path) });
+      }, false);
+
+      this.browserHeader.addAction('ViewSyntenyGraph', 'fa icon-eye fa-2x', {
+        label: 'VIEW',
+        multiple: false,
+        validTypes: ['SyntenyGraph'],
+        tooltip: 'View Synteny Graph'
+      }, function (selection) {
+        var sel = selection[0];
+        var gexfName = 'ps_graph.gexf';
+        if (sel && sel.autoMeta && Array.isArray(sel.autoMeta.output_files)) {
+          sel.autoMeta.output_files.some(function (fileData) {
+            var fpath = Array.isArray(fileData) ? fileData[0] : fileData;
+            if (typeof fpath === 'string' && /\.gexf$/i.test(fpath)) {
+              gexfName = fpath.split('/').pop();
+              return true;
+            }
+            return false;
+          });
+        }
+        var path = PathJoin(sel.path, '.' + sel.name, gexfName);
+        Topic.publish('/navigate', { href: '/view/Gexf/?&path=' + encodePath(path) });
       }, false);
 
       this.browserHeader.addAction('SelectDownloadSeqComparison', 'fa icon-download fa-2x', {
@@ -2920,7 +2944,7 @@ define([
             }
             break;
           case 'gexf':
-            Topic.publish('/navigate', { href: '/view/Gexf' + '&path=' + encodeURIComponent(this.file), target: 'blank' });
+            Topic.publish('/navigate', { href: '/view/Gexf/?&path=' + encodePath(this.path) });
             return;
           case 'genome_group':
             panelCtor = window.App.getConstructor('p3/widget/viewer/WSGenomeGroup');

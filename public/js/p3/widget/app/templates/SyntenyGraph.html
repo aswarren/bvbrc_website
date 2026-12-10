@@ -3,13 +3,18 @@
         <div class="appTemplate">
             <div class="appTitle">
                 <span class="breadcrumb">Services</span>
-                <h3>Synteny Graph (Panaconda)</h3>
+                <h1 class="appHeader">${applicationLabel}
+                    <div name="overview" class="infobox iconbox infobutton dialoginfo">
+                        <i class="fa icon-info-circle fa" title="click to open info dialog"></i>
+                    </div>
+                </h1>
                 <p>Construct a pan-genome synteny graph from selected genomes or genome groups using context-guided protein family collinearity.
-                Panaconda resolves repetitive gene families into syntenic contexts to uncover discrete comparative genomic and assembly phenomena:
+                The service resolves repetitive gene families into syntenic contexts to uncover discrete comparative genomic and assembly phenomena:
                 <b>Superbubbles</b> (bounded allelic/accessory cassettes), <b>Copy Number Variants</b> (tandem expansions &amp; dispersed paralogs),
-                <b>Alternative Paths</b> (genomic islands &amp; HGT insertions), <b>Structural Rearrangements</b> (translocations &amp; inversions),
+                <b>Accessory Islands</b> (genomic islands &amp; HGT insertions), <b>Structural Rearrangements</b> (translocations &amp; inversions),
                 and <b>Repeat-Induced Assembly Breaks &amp; Candidate Scaffolds</b>.
-                <br><i>Tip: Select closely related genomes (e.g., within the same species or genus, up to ~400 well-conserved strains) for optimal syntenic resolution and interactive visualization. Job results include an interactive <code>.gexf</code> graph and 5 companion <code>.tsv</code> phenomenon reports.</i>
+                For further explanation, please see the ${applicationLabel} Service <a href="${docsServiceURL}${applicationHelp}" target="_blank">Quick Reference Guide</a>.
+                <br><i>Tip: Select closely related genomes (e.g., within the same species or genus, up to ~400 well-conserved strains) for optimal syntenic resolution and interactive visualization. Job results include an interactive <code>.gexf</code> synteny graph, a Mauve-compatible whole-genome block alignment (<code>_alignment.json</code>), and companion <code>.tsv</code> phenomenon reports.</i>
                 </p>
             </div>
         <div class="formFieldsContainer">
@@ -25,8 +30,8 @@
                 <div class="headerrow">
                     <div style="width:90%;display:inline-block;">
                         <label class="appBoxLabel">Comparison Genomes &amp; Graph Parameters</label>
-                        <div name="comparisoninfo" class="infobox iconbox infobutton dialoginfo">
-                            <i class="fa icon-info-circle fa"></i>
+                        <div name="parameters" class="infobox iconbox infobutton dialoginfo">
+                            <i class="fa icon-info-circle fa" title="click to open info dialog"></i>
                         </div>
                     </div>
                 </div>

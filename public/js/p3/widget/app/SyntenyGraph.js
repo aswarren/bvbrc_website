@@ -15,6 +15,11 @@ define([
 	return declare([AppBase], {
 		"baseClass": "SyntenyGraph",
 		applicationName: "SyntenyGraph",
+		applicationLabel: "Synteny Graph",
+		applicationDescription: "The Synteny Graph Service constructs a pan-genome synteny graph from selected genomes or genome groups using context-guided protein family collinearity.",
+		applicationHelp: "quick_references/services/synteny_graph/synteny_graph_service.html",
+		tutorialLink: "quick_references/services/synteny_graph/synteny_graph_service.html",
+		pageTitle: "Synteny Graph Service | BV-BRC",
 		templateString: Template,
         requireAuth: true,
         result_grid: null,
